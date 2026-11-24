@@ -79,6 +79,7 @@ from . import switch
 from . import icmp
 from . import copp
 from . import orchagent
+from . import monitor_link
 
 # Global Variables
 PLATFORM_JSON = 'platform.json'
@@ -337,6 +338,7 @@ cli.add_command(kdump.kdump)
 cli.add_command(interfaces.interfaces)
 cli.add_command(kdump.kdump)
 cli.add_command(kube.kubernetes)
+cli.add_command(monitor_link.monitor_link)
 cli.add_command(muxcable.muxcable)
 cli.add_command(nat.nat)
 cli.add_command(platform.platform)
@@ -357,6 +359,7 @@ cli.add_command(switch.switch)
 cli.add_command(icmp.icmp)
 cli.add_command(copp.copp)
 cli.add_command(orchagent.orchagent)
+cli.add_command(monitor_link.monitor_link)
 
 # syslog module
 cli.add_command(syslog.syslog)
