@@ -74,8 +74,6 @@ show_ipv6_link_local_mode_output="""\
 +------------------+----------+
 | Ethernet124      | Disabled |
 +------------------+----------+
-| PortChannel1001  | Disabled |
-+------------------+----------+
 | PortChannel0001  | Disabled |
 +------------------+----------+
 | PortChannel0002  | Disabled |
@@ -83,6 +81,8 @@ show_ipv6_link_local_mode_output="""\
 | PortChannel0003  | Disabled |
 +------------------+----------+
 | PortChannel0004  | Disabled |
++------------------+----------+
+| PortChannel1001  | Disabled |
 +------------------+----------+
 | Vlan1000         | Disabled |
 +------------------+----------+
