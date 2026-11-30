@@ -54,9 +54,11 @@ class NbrBase(object):
     HEADER = []
     NBR_COUNT = 0
 
-    def __init__(self, cmd, namespace=None, exclude_vlan):
+    def __init__(self, cmd, namespace=None, exclude_vlan=False):
         super(NbrBase, self).__init__()
         self.namespace = namespace
+        self.exclude_vlan = exclude_vlan
+        self.bridge_mac_list = []
 
         if namespace is not None:
             if not multi_asic.is_multi_asic():
@@ -70,7 +72,6 @@ class NbrBase(object):
         else:
             self.db = SonicV2Connector(host="127.0.0.1")
 
-        self.bridge_mac_list = []
         if exclude_vlan == False:
             self.if_name_map, self.if_oid_map = port_util.get_interface_oid_map(self.db)
             self.if_br_oid_map = port_util.get_bridge_port_map(self.db)
@@ -194,9 +195,8 @@ class ArpShow(NbrBase):
 
     HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan']
     CMD = ["/usr/sbin/arp", "-n"]
-    exclude_vlan = False
 
-    def __init__(self, ipaddr, iface, namespace=None, exclude_vlan):
+    def __init__(self, ipaddr, iface, namespace=None, exclude_vlan=False):
 
         cmd = list(self.CMD)
         if iface is not None:
@@ -205,10 +205,7 @@ class ArpShow(NbrBase):
         if ipaddr is not None:
             cmd += ['--', ipaddr]
 
-        if exclude_vlan is not None:
-            self.exclude_vlan = exclude_vlan
-
-        NbrBase.__init__(self, cmd, namespace, self.exclude_vlan)
+        NbrBase.__init__(self, cmd, namespace, exclude_vlan)
         return
 
     def display(self):
@@ -238,9 +235,8 @@ class NeighShow(NbrBase):
 
     HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan', 'Status']
     CMD = ["/bin/ip", "-6", "neigh", "show"]
-    exclude_vlan = False
 
-    def __init__(self, ipaddr, iface, namespace=None, exclude_vlan):
+    def __init__(self, ipaddr, iface, namespace=None, exclude_vlan=False):
 
         cmd = list(self.CMD)
         if ipaddr is not None:
@@ -249,11 +245,8 @@ class NeighShow(NbrBase):
         if iface is not None:
             cmd += ['dev', iface]
 
-        if exclude_vlan is not None:
-            self.exclude_vlan = exclude_vlan
-
         self.iface = iface
-        NbrBase.__init__(self, cmd, namespace, self.exclude_vlan)
+        NbrBase.__init__(self, cmd, namespace, exclude_vlan)
         return
 
     def display(self):
