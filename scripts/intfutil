@@ -556,27 +556,49 @@ class IntfStatus(object):
                                 appl_db_portchannel_status_get(self.db, self.config_db, po, PORT_PFC_ASYM_STATUS, self.portchannel_speed_dict)))
         else:
             show_namespace = self.multi_asic.is_multi_asic and self.multi_asic.namespace_option is None
+            # APPL_DB only contains subinterfaces that were programmed by
+            # intfmgrd.  Iterate the CONFIG_DB rows instead so a configured
+            # but never programmed subinterface is visible (and marked as not
+            # ready) instead of disappearing from the output.
+            programmed_sub_intfs = set()
             for key in self.appl_db_sub_intf_keys:
                 sub_intf = re.split(':', key, maxsplit=1)[-1].strip()
                 if sub_intf in self.sub_intf_list:
-                    sub_intf_sep_idx = sub_intf.find(VLAN_SUB_INTERFACE_SEPARATOR)
-                    if sub_intf_sep_idx != -1:
-                        parent_port = get_intf_longname(sub_intf[:sub_intf_sep_idx])
-                        if parent_port.startswith("Ethernet"):
-                            if self.multi_asic.skip_display(constants.PORT_OBJ, parent_port):
-                                continue
-                        elif parent_port.startswith("PortChannel"):
-                            if self.multi_asic.skip_display(constants.PORT_CHANNEL_OBJ, parent_port):
-                                continue
-                    row = (sub_intf,
-                                appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_SPEED),
-                                appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_MTU_STATUS),
-                                appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, "vlan"),
-                                appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_ADMIN_STATUS),
-                                appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_OPTICS_TYPE))
-                    if show_namespace:
-                        row = (row[0], self.multi_asic.current_namespace) + row[1:]
-                    table.append(row)
+                    programmed_sub_intfs.add(sub_intf)
+
+            for sub_intf in self.sub_intf_list:
+                if self.sub_intf_name is not None and sub_intf != self.sub_intf_name:
+                    continue
+                sub_intf_sep_idx = sub_intf.find(VLAN_SUB_INTERFACE_SEPARATOR)
+                if sub_intf_sep_idx != -1:
+                    parent_port = get_intf_longname(sub_intf[:sub_intf_sep_idx])
+                    if parent_port.startswith("Ethernet"):
+                        if self.multi_asic.skip_display(constants.PORT_OBJ, parent_port):
+                            continue
+                    elif parent_port.startswith("PortChannel"):
+                        if self.multi_asic.skip_display(constants.PORT_CHANNEL_OBJ, parent_port):
+                            continue
+
+                if sub_intf in programmed_sub_intfs:
+                    sub_intf_type = appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_OPTICS_TYPE)
+                    sub_intf_vlan = appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, "vlan")
+                    sub_intf_admin = appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_ADMIN_STATUS)
+                else:
+                    sub_intf_type = "{} (not ready)".format(VLAN_SUB_INTERFACE_TYPE)
+                    sub_intf_vlan = self.config_db.get(self.config_db.CONFIG_DB, "VLAN_SUB_INTERFACE|" + sub_intf, "vlan")
+                    sub_intf_admin = self.config_db.get(self.config_db.CONFIG_DB, "VLAN_SUB_INTERFACE|" + sub_intf, PORT_ADMIN_STATUS)
+                    if sub_intf_admin is None:
+                        sub_intf_admin = "N/A"
+
+                row = (sub_intf,
+                            appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_SPEED),
+                            appl_db_sub_intf_status_get(self.db, self.config_db, self.front_panel_ports_list, self.portchannel_speed_dict, sub_intf, PORT_MTU_STATUS),
+                            sub_intf_vlan,
+                            sub_intf_admin,
+                            sub_intf_type)
+                if show_namespace:
+                    row = (row[0], self.multi_asic.current_namespace) + row[1:]
+                table.append(row)
         return table
 
 

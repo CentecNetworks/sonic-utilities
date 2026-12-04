@@ -30,7 +30,8 @@ from portconfig import get_child_ports
 from socket import AF_INET, AF_INET6
 from sonic_py_common import device_info, multi_asic
 from sonic_py_common.general import getstatusoutput_noshell
-from sonic_py_common.interface import get_interface_table_name, get_port_table_name, get_intf_longname
+from sonic_py_common.interface import get_interface_table_name, get_port_table_name, get_intf_longname, \
+                                      get_intf_shortname, parse_subintf_name
 from utilities_common import util_base
 from swsscommon import swsscommon
 from swsscommon.swsscommon import SonicV2Connector, ConfigDBConnector, ConfigDBPipeConnector, \
@@ -95,6 +96,7 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help', '-?'])
 SONIC_GENERATED_SERVICE_PATH = '/etc/sonic/generated_services.conf'
 SONIC_CFGGEN_PATH = '/usr/local/bin/sonic-cfggen'
 VLAN_SUB_INTERFACE_SEPARATOR = '.'
+SUBINTF_VLAN_ID_ERROR = "Invalid subinterface {interface_name}: VLAN ID must be in range 1-4094"
 ASIC_CONF_FILENAME = 'asic.conf'
 DEFAULT_CONFIG_DB_FILE = '/etc/sonic/config_db.json'
 DEFAULT_CONFIG_YANG_FILE = '/etc/sonic/config_yang.json'
@@ -422,6 +424,19 @@ def interface_name_to_alias(config_db, interface_name):
 
     return None
 
+def intf_netdev_exists(interface_name, namespace=None):
+    """Check whether an interface exists as a Linux netdev."""
+    if interface_name is None:
+        return False
+
+    if multi_asic.is_multi_asic() and namespace:
+        rc, _ = getstatusoutput_noshell(['sudo', 'ip', 'netns', 'exec', str(namespace),
+                                         'ip', 'link', 'show', str(interface_name)])
+        return rc == 0
+
+    return os.path.exists('/sys/class/net/{}'.format(interface_name))
+
+
 def get_interface_ipaddresses(config_db, interface_name):
     """Get IP addresses attached to interface
     """
@@ -438,6 +453,28 @@ def get_interface_ipaddresses(config_db, interface_name):
                 ipaddresses.add(ipaddress.ip_interface(interface_ip))
 
     return ipaddresses
+
+def is_valid_subintf_vlan_id(interface_name):
+    """Check that the VLAN ID encoded in a subinterface name is in 1-4094.
+
+    The VLAN ID is the text after the first '.' separator and must be ASCII
+    digits only. A name without a separator has no encoded VLAN ID and is
+    not rejected here; callers only invoke this for subinterface names.
+    """
+    sub_intf_sep_idx = interface_name.find(VLAN_SUB_INTERFACE_SEPARATOR)
+    if sub_intf_sep_idx == -1:
+        return True
+
+    vlan_id = interface_name[sub_intf_sep_idx + 1:]
+    if not re.fullmatch(r'[0-9]+', vlan_id):
+        return False
+
+    try:
+        vlan_id_int = int(vlan_id)
+    except ValueError:
+        return False
+
+    return clicommon.is_vlanid_in_range(vlan_id_int)
 
 def is_vrf_exists(config_db, vrf_name):
     """Check if VRF exists
@@ -6288,8 +6325,40 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
         return
 
     table_name = get_interface_table_name(interface_name)
-    if table_name == "":
+    if not table_name:
         ctx.fail(f"{interface_name} is not valid. Valid names [Ethernet/PortChannel/Vlan/Loopback]")
+
+    subintf_vlan_id = None
+    subintf_action = None
+    supplied_subintf_name = interface_name
+    if table_name == "VLAN_SUB_INTERFACE":
+        if not is_valid_subintf_vlan_id(interface_name):
+            ctx.fail(SUBINTF_VLAN_ID_ERROR.format(interface_name=interface_name))
+
+        try:
+            # Parent existence is validated below so that the long standing
+            # "Interface <name> does not exist" message is preserved.
+            interface_name, subintf_vlan_id, subintf_action, alternate_name, _ = \
+                resolve_subintf_name(config_db, interface_name, require_parent=False)
+        except ValueError as err:
+            ctx.fail("{}".format(err))
+
+        if subintf_action == SUBINTF_ACTION_CONFLICT_BOTH:
+            ctx.fail("Both {} and {} exist. Remove the unused subinterface row first."
+                     .format(interface_name, alternate_name))
+        if subintf_action == SUBINTF_ACTION_INVALID_LEGACY:
+            ctx.fail("{} is an invalid legacy subinterface name (length > {}). Delete it first."
+                     .format(interface_name, IFACE_NAME_MAX_LEN))
+        if subintf_action == SUBINTF_ACTION_REUSE_ALTERNATE:
+            click.echo("{} does not exist. Using existing subinterface {}."
+                       .format(supplied_subintf_name, interface_name))
+
+        table_name = get_interface_table_name(interface_name)
+        if table_name != "VLAN_SUB_INTERFACE":
+            ctx.fail(f"{interface_name} is not valid. Valid names [Ethernet/PortChannel/Vlan/Loopback]")
+
+    if secondary and table_name != "VLAN_INTERFACE":
+        ctx.fail("--secondary is only supported on Vlan interfaces")
 
     # Add a validation to check this interface is in routed mode before
     # assigning an IP address to it. For sub-interfaces, check that the base
@@ -6314,8 +6383,11 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
         interface_name_parts = base_interface_name.split(".")
         base_interface_name = interface_name_parts[0] if len(interface_name_parts) >= 2 else interface_name
         base_table_name = get_interface_table_name(base_interface_name)
-        if base_table_name == "":
+        if base_table_name not in ("INTERFACE", "PORTCHANNEL_INTERFACE"):
             ctx.fail(f"{interface_name} is not valid. Valid names [Ethernet/PortChannel/Vlan/Loopback]")
+        if not isInterfaceNameValid(interface_name):
+            ctx.fail("Subinterface name length should not exceed {} characters"
+                     .format(IFACE_NAME_MAX_LEN))
 
     portchannel_member_table = config_db.get_table('PORTCHANNEL_MEMBER')
     if interface_is_in_portchannel(portchannel_member_table, base_interface_name):
@@ -6333,6 +6405,8 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
         elif clicommon.is_valid_portchannel(config_db, base_interface_name):
             is_port = False
         else:
+            if table_name == "VLAN_SUB_INTERFACE":
+                ctx.fail("Interface {} does not exist".format(supplied_subintf_name))
             ctx.fail("Interface {} does not exist".format(interface_name))
 
         interface_mode = None
@@ -6354,12 +6428,32 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
             ctx.fail(f"Error: {interface_name} does not exist. Vlan must be created before adding an IP address")
             return
 
-    interface_entry = config_db.get_entry(table_name, interface_name)
-    if len(interface_entry) == 0:
-        if table_name == "VLAN_SUB_INTERFACE":
-            config_db.set_entry(table_name, interface_name, {"admin_status": "up"})
-        else:
-            config_db.set_entry(table_name, interface_name, {"NULL": "NULL"})
+    if table_name == "VLAN_SUB_INTERFACE":
+        if subintf_vlan_check(config_db, base_interface_name, subintf_vlan_id,
+                              exclude_names=[interface_name]):
+            ctx.fail("Vlan {} encap already configured on other subinterface on {}"
+                     .format(subintf_vlan_id, base_interface_name))
+
+    try:
+        interface_entry = config_db.get_entry(table_name, interface_name)
+        if len(interface_entry) == 0:
+            if table_name == "VLAN_SUB_INTERFACE":
+                if subintf_action == SUBINTF_ACTION_CREATE_SHORT:
+                    if interface_name != supplied_subintf_name:
+                        click.echo("{} -> {}".format(supplied_subintf_name, interface_name))
+                    create_short_subintf(config_db, interface_name, subintf_vlan_id)
+                else:
+                    config_db.set_entry(table_name, interface_name, {"admin_status": "up"})
+            else:
+                config_db.set_entry(table_name, interface_name, {"NULL": "NULL"})
+        elif table_name == "VLAN_SUB_INTERFACE" and is_subintf_shortname(interface_name):
+            # Complete a short name row that was created without its encap VLAN.
+            if not interface_entry.get('vlan'):
+                updated_entry = dict(interface_entry)
+                updated_entry['vlan'] = str(subintf_vlan_id)
+                config_db.set_entry(table_name, interface_name, updated_entry)
+    except (ValueError, JsonPatchConflict) as err:
+        ctx.fail("Invalid subinterface {}. Error: {}".format(interface_name, err))
 
     if secondary:
         # We update the secondary flag only in case of VLAN Interface.
@@ -6373,12 +6467,18 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
                 if name == interface_name and "secondary" not in value:
                     contains_primary = True
             if contains_primary:
-                config_db.set_entry(table_name, (interface_name, str(ip_address)), {"secondary": "true"})
+                try:
+                    config_db.set_entry(table_name, (interface_name, str(ip_address)), {"secondary": "true"})
+                except (ValueError, JsonPatchConflict) as err:
+                    ctx.fail("Invalid IP configuration on {}. Error: {}".format(interface_name, err))
             else:
                 ctx.fail("Primary for the interface {} is not set, so skipping adding the interface"
                          .format(interface_name))
     else:
-        config_db.set_entry(table_name, (interface_name, str(ip_address)), {"NULL": "NULL"})
+        try:
+            config_db.set_entry(table_name, (interface_name, str(ip_address)), {"NULL": "NULL"})
+        except (ValueError, JsonPatchConflict) as err:
+            ctx.fail("Invalid IP configuration on {}. Error: {}".format(interface_name, err))
 
 #
 # 'del' subcommand
@@ -6407,8 +6507,27 @@ def remove(ctx, interface_name, ip_addr):
         return
 
     table_name = get_interface_table_name(interface_name)
-    if table_name == "":
+    if not table_name:
         ctx.fail("'interface_name' is not valid. Valid names [Ethernet/PortChannel/Vlan/Loopback]")
+
+    if table_name == "VLAN_SUB_INTERFACE":
+        supplied_name = interface_name
+        if not is_valid_subintf_vlan_id(interface_name):
+            ctx.fail(SUBINTF_VLAN_ID_ERROR.format(interface_name=interface_name))
+        try:
+            interface_name, _, subintf_action, alternate_name, _ = \
+                resolve_subintf_name(config_db, interface_name, require_parent=False)
+        except ValueError as err:
+            ctx.fail("{}".format(err))
+        if subintf_action == SUBINTF_ACTION_CREATE_SHORT:
+            ctx.fail("{} does not exist".format(supplied_name))
+        if subintf_action == SUBINTF_ACTION_REUSE_ALTERNATE:
+            click.echo("{} does not exist. Operating on existing subinterface {}."
+                       .format(supplied_name, interface_name))
+        elif subintf_action == SUBINTF_ACTION_CONFLICT_BOTH:
+            click.echo("Warning: both {} and {} exist. Operating on {}."
+                       .format(supplied_name, alternate_name, supplied_name))
+
     interface_addresses = get_interface_ipaddresses(config_db, interface_name)
     # If we deleting the last IP entry of the interface, check whether a static route present for the RIF
     # before deleting the entry and also the RIF.
@@ -6436,11 +6555,14 @@ def remove(ctx, interface_name, ip_addr):
                         "Cannot remove the last IP entry of interface {}."
                         " A static {} route is still bound to the RIF."
                         .format(interface_name, ip_ver))
-    if multi_asic.is_multi_asic():
-        command = ['sudo', 'ip', 'netns', 'exec', str(ctx.obj['namespace']), 'ip', 'neigh', 'flush', 'dev', str(interface_name), str(ip_address)]
-    else:
-        command = ['ip', 'neigh', 'flush', 'dev', str(interface_name), str(ip_address)]
-    clicommon.run_command(command)
+    # A subinterface that was only configured (never programmed) has no netdev;
+    # flushing neighbors on it would fail and abort an already-partial removal.
+    if table_name != "VLAN_SUB_INTERFACE" or intf_netdev_exists(interface_name, ctx.obj.get('namespace')):
+        if multi_asic.is_multi_asic():
+            command = ['sudo', 'ip', 'netns', 'exec', str(ctx.obj['namespace']), 'ip', 'neigh', 'flush', 'dev', str(interface_name), str(ip_address)]
+        else:
+            command = ['ip', 'neigh', 'flush', 'dev', str(interface_name), str(ip_address)]
+        clicommon.run_command(command)
     remove_router_interface_ip_address(config_db, interface_name, ip_address)
     interface_addresses = get_interface_ipaddresses(config_db, interface_name)
     if len(interface_addresses) == 0 and is_interface_bind_to_vrf(config_db, interface_name) is False and get_intf_ipv6_link_local_mode(ctx, interface_name, table_name) != "enable":
@@ -10382,21 +10504,153 @@ def subinterface(ctx, namespace, redis_unix_socket_path):
     config_db.connect(wait_for_init=False)
     ctx.obj = {'db': config_db, 'namespace': str(namespace)}
 
-def subintf_vlan_check(config_db, parent_intf, vlan):
+SUBINTF_ACTION_REUSE_EXACT = "reuse_exact"
+SUBINTF_ACTION_REUSE_ALTERNATE = "reuse_alternate"
+SUBINTF_ACTION_CREATE_SHORT = "create_short"
+SUBINTF_ACTION_INVALID_LEGACY = "invalid_legacy"
+SUBINTF_ACTION_CONFLICT_BOTH = "conflict_both"
+
+
+def normalize_subintf_parent_for_vlan_check(intf_name):
+    """Return the long form of a parent interface name.
+
+    Only the part before the first '.' is converted so that a full
+    subinterface name never reaches get_intf_longname(), which mis-detects
+    long names such as "Ethernet8.1" as short names.
+    """
+    if intf_name is None:
+        return None
+    if VLAN_SUB_INTERFACE_SEPARATOR in intf_name:
+        intf_name = intf_name.split(VLAN_SUB_INTERFACE_SEPARATOR, 1)[0]
+    return get_intf_longname(intf_name)
+
+
+def get_subintf_name_forms(interface_name):
+    """Return (long_name, short_name, vlan_id) for a subinterface name.
+
+    Raises ValueError when interface_name is not a valid subinterface name.
+    """
+    parent_intf, vlan_id = parse_subintf_name(interface_name)
+    long_parent = get_intf_longname(parent_intf)
+    short_parent = get_intf_shortname(long_parent)
+    suffix = interface_name[len(parent_intf):]
+    return long_parent + suffix, short_parent + suffix, vlan_id
+
+
+def resolve_subintf_name(config_db, interface_name, vid=None, require_parent=True):
+    """Resolve a subinterface name to the object row that should be used.
+
+    Returns (target_name, vlan_id, action, alternate_name, parent_table).
+
+    The action is one of:
+      - reuse_exact: the supplied form already exists, reuse it as is.
+      - reuse_alternate: only the other form exists, reuse it (no migration).
+      - create_short: neither form exists, create the canonical short name.
+      - invalid_legacy: the supplied long name exists but is longer than
+        IFACE_NAME_MAX_LEN and therefore cannot have a netdev.
+      - conflict_both: both the long and the short form exist; a human has to
+        remove one of them.
+
+    vid is only checked for long-name input, where it has to match the encoded
+    suffix. Parent existence is verified in PORT/PORTCHANNEL unless
+    require_parent is False.
+    """
+    long_name, short_name, vlan_id = get_subintf_name_forms(interface_name)
+    supplied_is_long = (long_name == interface_name)
+
+    if supplied_is_long:
+        alternate_name = short_name
+        if vid is not None and int(vid) != vlan_id:
+            raise ValueError("VLAN ID {} does not match the subinterface name suffix {}"
+                             .format(vid, vlan_id))
+    else:
+        alternate_name = long_name
+
+    long_parent = long_name.split(VLAN_SUB_INTERFACE_SEPARATOR, 1)[0]
+    if long_parent.startswith(CFG_PORTCHANNEL_PREFIX):
+        parent_table = "PORTCHANNEL"
+    elif long_parent.startswith("Ethernet"):
+        parent_table = "PORT"
+    else:
+        raise ValueError("{} is not a valid subinterface name. Valid parents are "
+                         "Ethernet/Eth or PortChannel/Po".format(interface_name))
+
+    if require_parent and long_parent not in config_db.get_table(parent_table):
+        raise ValueError("{} parent interface not found in {} table"
+                         .format(long_parent, parent_table))
+
     subintf_db = config_db.get_table('VLAN_SUB_INTERFACE')
-    subintf_names = [k for k in subintf_db if type(k) != tuple]
-    for subintf in subintf_names:
+    supplied_exists = interface_name in subintf_db
+    alternate_exists = alternate_name in subintf_db
+
+    if supplied_exists and alternate_exists:
+        return interface_name, vlan_id, SUBINTF_ACTION_CONFLICT_BOTH, alternate_name, parent_table
+
+    if supplied_exists:
+        if supplied_is_long and len(interface_name) > IFACE_NAME_MAX_LEN:
+            return interface_name, vlan_id, SUBINTF_ACTION_INVALID_LEGACY, alternate_name, parent_table
+        return interface_name, vlan_id, SUBINTF_ACTION_REUSE_EXACT, alternate_name, parent_table
+
+    if alternate_exists:
+        if supplied_is_long:
+            alternate_vlan = subintf_db[alternate_name].get('vlan')
+            if alternate_vlan is not None and str(alternate_vlan) != str(vlan_id):
+                raise ValueError("{} exists with VLAN {} which does not match the "
+                                 "subinterface name suffix {}"
+                                 .format(alternate_name, alternate_vlan, vlan_id))
+        return alternate_name, vlan_id, SUBINTF_ACTION_REUSE_ALTERNATE, interface_name, parent_table
+
+    return short_name, vlan_id, SUBINTF_ACTION_CREATE_SHORT, long_name, parent_table
+
+
+def create_short_subintf(config_db, short_name, vlan_id, admin_status="up"):
+    """Create a short-name subinterface object row including its VLAN."""
+    config_db.set_entry('VLAN_SUB_INTERFACE', short_name,
+                        {"vlan": str(vlan_id), "admin_status": admin_status})
+
+
+def find_subintf_keys(config_db, supplied_name, alternate_name):
+    """Return the existing subinterface object rows for a long/short name pair."""
+    subintf_db = config_db.get_table('VLAN_SUB_INTERFACE')
+    keys = []
+    for name in (supplied_name, alternate_name):
+        if name and name not in keys and name in subintf_db:
+            keys.append(name)
+    return keys
+
+
+def subintf_vlan_check(config_db, parent_intf, vlan, exclude_names=None):
+    """Return True when another subinterface uses the same parent and VLAN.
+
+    Existing keys are normalized to long parent names so that short and long
+    forms of the same parent (Eth8/Ethernet8, Po02/PortChannel02) are compared
+    against the same value. exclude_names lets a caller ignore the row it is
+    about to complete.
+    """
+    normalized_parent = normalize_subintf_parent_for_vlan_check(parent_intf)
+    if normalized_parent is None:
+        return False
+
+    if exclude_names is None:
+        exclude_names = []
+    elif isinstance(exclude_names, str):
+        exclude_names = [exclude_names]
+
+    subintf_db = config_db.get_table('VLAN_SUB_INTERFACE')
+    for subintf in subintf_db:
+        if type(subintf) == tuple or subintf in exclude_names:
+            continue
         sub_intf_sep_idx = subintf.find(VLAN_SUB_INTERFACE_SEPARATOR)
         if sub_intf_sep_idx == -1:
             continue
-        if parent_intf == subintf[:sub_intf_sep_idx]:
-            if 'vlan' in subintf_db[subintf]:
-                if str(vlan) == subintf_db[subintf]['vlan']:
-                    return True
-            else:
-                vlan_id = subintf[sub_intf_sep_idx + 1:]
-                if str(vlan) == vlan_id:
-                    return True
+        if normalize_subintf_parent_for_vlan_check(subintf) != normalized_parent:
+            continue
+        if 'vlan' in subintf_db[subintf]:
+            existing_vlan = subintf_db[subintf]['vlan']
+        else:
+            existing_vlan = subintf[sub_intf_sep_idx + 1:]
+        if str(vlan) == str(existing_vlan):
+            return True
     return False
 
 def is_subintf_shortname(intf):
@@ -10412,31 +10666,32 @@ def is_subintf_shortname(intf):
 @click.pass_context
 def add_subinterface(ctx, subinterface_name, vid):
     config_db = ValidatedConfigDBConnector(ctx.obj['db'])
-    sub_intf_sep_idx = subinterface_name.find(VLAN_SUB_INTERFACE_SEPARATOR)
-    interface_alias = subinterface_name[:sub_intf_sep_idx]
+    if VLAN_SUB_INTERFACE_SEPARATOR not in subinterface_name:
+        ctx.fail("{} is invalid vlan subinterface".format(subinterface_name))
+    if not is_valid_subintf_vlan_id(subinterface_name):
+        ctx.fail(SUBINTF_VLAN_ID_ERROR.format(interface_name=subinterface_name))
+
+    try:
+        target_name, encoded_vlan_id, action, alternate_name, _ = \
+            resolve_subintf_name(config_db, subinterface_name, vid)
+    except ValueError as err:
+        ctx.fail("{}".format(err))
+
+    if action == SUBINTF_ACTION_CONFLICT_BOTH:
+        ctx.fail("Both {} and {} exist. Remove the unused subinterface row first."
+                 .format(subinterface_name, alternate_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+    if action == SUBINTF_ACTION_INVALID_LEGACY:
+        ctx.fail("{} is an invalid legacy subinterface name (length > {}). Delete it first."
+                 .format(subinterface_name, IFACE_NAME_MAX_LEN)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+    if action in (SUBINTF_ACTION_REUSE_EXACT, SUBINTF_ACTION_REUSE_ALTERNATE):
+        ctx.fail("{} already exists".format(target_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+
+    supplied_is_short = is_subintf_shortname(subinterface_name)
+    parent_intf = normalize_subintf_parent_for_vlan_check(target_name)
+
     if ADHOC_VALIDATION:
-        if sub_intf_sep_idx == -1:
-            ctx.fail("{} is invalid vlan subinterface".format(subinterface_name))
-
-        if interface_alias is None:
-            ctx.fail("{} invalid subinterface".format(interface_alias))
-        if not isInterfaceNameValid(subinterface_name):
+        if not isInterfaceNameValid(target_name):
             ctx.fail("Subinterface name length should not exceed {} characters".format(IFACE_NAME_MAX_LEN))
-
-        if interface_alias.startswith("Po") is True:
-            intf_table_name = CFG_PORTCHANNEL_PREFIX
-        elif interface_alias.startswith("Eth") is True:
-            intf_table_name = 'PORT'
-        else:
-            ctx.fail("{} is invalid vlan subinterface".format(subinterface_name))
-
-        port_dict = config_db.get_table(intf_table_name)
-        parent_intf = get_intf_longname(interface_alias)
-        if interface_alias is not None:
-            if not port_dict:
-                ctx.fail("{} parent interface not found. {} table none".format(interface_alias, intf_table_name))
-            if parent_intf not in port_dict.keys():
-                ctx.fail("{} parent interface not found".format(subinterface_name))
 
         # Validate if parent is portchannel member
         portchannel_member_table = config_db.get_table('PORTCHANNEL_MEMBER')
@@ -10450,24 +10705,27 @@ def add_subinterface(ctx, subinterface_name, vid):
             ctx.fail("{} is configured as a member of vlan. Cannot configure subinterface"
                     .format(parent_intf))
 
-        sub_intfs = [k for k,v in config_db.get_table('VLAN_SUB_INTERFACE').items() if type(k) != tuple]
-        if subinterface_name in sub_intfs:
-            ctx.fail("{} already exists".format(subinterface_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+    if supplied_is_short and vid is None:
+        ctx.fail("{} Encap vlan is mandatory for short name subinterfaces".format(subinterface_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
 
-        if subintf_vlan_check(config_db, get_intf_longname(interface_alias), vid) is True:
-            ctx.fail("Vlan {} encap already configured on other subinterface on {}".format(vid, interface_alias)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+    # For short name input the suffix is the subinterface index and the
+    # explicit vid is the encap VLAN. For long name input the VLAN is always
+    # the suffix (resolve_subintf_name already rejected a mismatching vid).
+    if supplied_is_short and vid is not None:
+        store_vlan = vid
+    else:
+        store_vlan = encoded_vlan_id
 
-        if vid is None and is_subintf_shortname(subinterface_name):
-            ctx.fail("{} Encap vlan is mandatory or short name subinterfaces".format(subinterface_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
+    if ADHOC_VALIDATION:
+        if subintf_vlan_check(config_db, parent_intf, store_vlan, exclude_names=[target_name]) is True:
+            ctx.fail("Vlan {} encap already configured on other subinterface on {}".format(store_vlan, parent_intf)) # TODO: MISSING CONSTRAINT IN YANG MODEL
 
-    subintf_dict = {}
-    if vid is not None:
-        subintf_dict.update({"vlan" : vid})
-    subintf_dict.update({"admin_status" : "up"})
+    if target_name != subinterface_name:
+        click.echo("{} -> {}".format(subinterface_name, target_name))
 
     try:
-        config_db.set_entry('VLAN_SUB_INTERFACE', subinterface_name, subintf_dict)
-    except ValueError as e:
+        create_short_subintf(config_db, target_name, store_vlan)
+    except (ValueError, JsonPatchConflict) as e:
         ctx.fail("Invalid vlan subinterface. Error: {}".format(e))
 
 @subinterface.command('del')
@@ -10476,38 +10734,50 @@ def add_subinterface(ctx, subinterface_name, vid):
 def del_subinterface(ctx, subinterface_name):
     config_db = ValidatedConfigDBConnector(ctx.obj['db'])
 
-    if ADHOC_VALIDATION:
-        sub_intf_sep_idx = subinterface_name.find(VLAN_SUB_INTERFACE_SEPARATOR)
-        if sub_intf_sep_idx == -1:
-            ctx.fail("{} is invalid vlan subinterface".format(subinterface_name))
-
-        #subinterface_name = subintf_get_shortname(subinterface_name)
-        if interface_name_is_valid(config_db, subinterface_name) is False:
-            ctx.fail("{} is invalid ".format(subinterface_name))
-
-        subintf_config_db = config_db.get_table('VLAN_SUB_INTERFACE')
-        sub_intfs = [k for k,v in subintf_config_db.items() if type(k) != tuple]
-        if subinterface_name not in sub_intfs:
-            ctx.fail("{} does not exists".format(subinterface_name))
-
-    ips = {}
-    ips = [ k[1] for k in config_db.get_table('VLAN_SUB_INTERFACE') if type(k) == tuple and k[0] == subinterface_name ]
-    for ip in ips:
-        try:
-            ipaddress.ip_network(ip, strict=False)
-            config_db.set_entry('VLAN_SUB_INTERFACE', (subinterface_name, ip), None)
-        except ValueError:
-            ctx.fail("Invalid ip {} found on interface {}".format(ip, subinterface_name))
-
-    subintf_config_db = config_db.get_table('INTERFACE')
-    ips = [ k[1] for k in subintf_config_db if type(k) == tuple and k[0] == subinterface_name ]
-    for ip in ips:
-        config_db.set_entry('INTERFACE', (subinterface_name, ip), None)
+    if VLAN_SUB_INTERFACE_SEPARATOR not in subinterface_name:
+        ctx.fail("{} is invalid vlan subinterface".format(subinterface_name))
 
     try:
-        config_db.set_entry('VLAN_SUB_INTERFACE', subinterface_name, None)
-    except JsonPatchConflict as e:
-        ctx.fail("{} is invalid vlan subinterface. Error: {}".format(subinterface_name, e))
+        target_name, _, action, alternate_name, _ = \
+            resolve_subintf_name(config_db, subinterface_name, require_parent=False)
+    except ValueError as err:
+        ctx.fail("{}".format(err))
+
+    if action == SUBINTF_ACTION_CREATE_SHORT:
+        # Case A: no CONFIG_DB row exists at all. Do not touch the DB so that
+        # no VLAN_SUB_INTERFACE DEL is sent to intfmgrd.
+        ctx.fail("{} does not exists".format(subinterface_name))
+
+    subintf_keys = find_subintf_keys(config_db, target_name, alternate_name)
+    if not subintf_keys:
+        ctx.fail("{} does not exists".format(subinterface_name))
+
+    if len(subintf_keys) > 1:
+        click.echo("Warning: both {} and {} exist. Deleting both subinterfaces."
+                   .format(subintf_keys[0], subintf_keys[1]))
+    elif subintf_keys[0] != subinterface_name:
+        click.echo("{} does not exist. Deleting existing subinterface {}."
+                   .format(subinterface_name, subintf_keys[0]))
+
+    for key in subintf_keys:
+        ips = [k[1] for k in config_db.get_table('VLAN_SUB_INTERFACE')
+               if type(k) == tuple and k[0] == key]
+        for ip in ips:
+            try:
+                ipaddress.ip_network(ip, strict=False)
+                config_db.set_entry('VLAN_SUB_INTERFACE', (key, ip), None)
+            except ValueError:
+                ctx.fail("Invalid ip {} found on interface {}".format(ip, key))
+
+        subintf_config_db = config_db.get_table('INTERFACE')
+        ips = [k[1] for k in subintf_config_db if type(k) == tuple and k[0] == key]
+        for ip in ips:
+            config_db.set_entry('INTERFACE', (key, ip), None)
+
+        try:
+            config_db.set_entry('VLAN_SUB_INTERFACE', key, None)
+        except JsonPatchConflict as e:
+            ctx.fail("{} is invalid vlan subinterface. Error: {}".format(key, e))
 
 
 #

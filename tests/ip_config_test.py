@@ -138,14 +138,15 @@ class TestConfigIP(object):
         assert result.exit_code == 0
         assert ('Eth36.10', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip add PortChannel0001.10 32.11.10.1/24
+        # config int ip add Po0001.10 32.11.10.1/24
+        # Po0001.10 already exists as a short name row; it is reused as is.
         result = runner.invoke(
                 config.config.commands["interface"].commands["ip"].commands["add"],
-                ["PortChannel0001.10", "32.11.10.1/24"],
+                ["Po0001.10", "32.11.10.1/24"],
                 obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('PortChannel0001.10', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+        assert ('Po0001.10', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip add Po0001.11 32.11.10.1/24
         result = runner.invoke(
@@ -165,11 +166,13 @@ class TestConfigIP(object):
             assert ('Ethernet64', '10.10.10.1/24') not in db.cfgdb.get_table('INTERFACE')
 
         # config int ip remove Ethernet0.10 10.11.10.1/24
+        # The subinterface netdev does not exist in the unit test environment,
+        # so the neighbor flush is skipped.
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"], ["Ethernet0.10", "10.11.10.1/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             assert ('Ethernet0.10', '10.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip remove Eth36.10 32.11.10.1/24
@@ -178,26 +181,26 @@ class TestConfigIP(object):
                                    ["Eth36.10", "32.11.10.1/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             assert ('Eth36.10', '32.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"], ["Eth36.10", "32.11.10.1/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             assert ('Eth36.10', '32.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip remove PortChannel0001.10 10.11.10.1/24
+        # config int ip remove Po0001.10 10.11.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(
                     config.config.commands["interface"].commands["ip"].commands["remove"],
-                    ["PortChannel0001.10", "10.11.10.1/24"],
+                    ["Po0001.10", "10.11.10.1/24"],
                     obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
-            assert ('PortChannel0001.10', '10.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert mock_run_command.call_count == 0
+            assert ('Po0001.10', '10.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip remove Po0001.11 32.11.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
@@ -205,7 +208,7 @@ class TestConfigIP(object):
                                    ["Po0001.11", "32.11.10.1/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             assert ('Po0001.11', '32.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip add vlan1000 10.21.20.1/24 as secondary
@@ -392,14 +395,15 @@ class TestConfigIP(object):
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"], ["Ethernet0.10", "1010:1db8:11a3:19d7:1f34:8a2e:17a0:765d/34"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            # No subinterface netdev in the unit test environment: flush skipped.
+            assert mock_run_command.call_count == 0
             assert ('Ethernet0.10', '1010:1db8:11a3:19d7:1f34:8a2e:17a0:765d/34') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"], ["Eth36.10", "3210:1db8:11a3:19d7:1f34:8a2e:17a0:765d/34"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             assert ('Eth36.10', '3210:1db8:11a3:19d7:1f34:8a2e:17a0:765d/34') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
     def test_del_interface_case_sensitive_ipv6(self):
@@ -587,6 +591,44 @@ class TestConfigIP(object):
         assert "Invalid ConfigDB. Error" in result.output
         assert result.exit_code != 0
     
+    def test_add_interface_ip_invalid_encoded_vlan_id(self):
+        db = Db()
+        runner = CliRunner()
+        obj = {'config_db': db.cfgdb}
+        err_msg = "VLAN ID must be in range 1-4094"
+        ip_addr = "10.99.0.1/24"
+        invalid_names = [
+            "Ethernet0.0",
+            "Ethernet0.4095",
+            "Ethernet0.",
+            "Ethernet0.10.5",
+            "Ethernet0.abc",
+            "Eth0.0",
+            "Po0001.4095",
+        ]
+        for name in invalid_names:
+            result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
+                                   [name, ip_addr], obj=obj)
+            assert result.exit_code != 0
+            assert err_msg in result.output
+            table = db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert name not in table
+            assert (name, ip_addr) not in table
+
+    def test_add_interface_ip_subintf_vlan_id_boundaries(self):
+        db = Db()
+        runner = CliRunner()
+        obj = {'config_db': db.cfgdb}
+        # New long name subinterfaces are stored under their short name.
+        for name, short_name, ip_addr in [("Ethernet64.1", "Eth64.1", "10.99.1.1/24"),
+                                          ("Ethernet64.4094", "Eth64.4094", "10.99.2.1/24")]:
+            result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
+                                   [name, ip_addr], obj=obj)
+            assert result.exit_code == 0
+            assert short_name in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert (short_name, ip_addr) in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert name not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+
     @classmethod
     def teardown_class(cls):
         bgp_util.run_bgp_command = cls._old_run_bgp_command

@@ -7672,6 +7672,28 @@ VLAN interface names take the form of `vlan<vlan_id>`. E.g., VLAN 100 will be na
   admin@sonic:~$ sudo config interface vlan100 ip add 10.11.12.13/24
   ```
 
+For Ethernet/PortChannel subinterfaces, `config interface ip add` creates the
+`VLAN_SUB_INTERFACE` object row automatically. New subinterfaces are stored
+under their short name with `vlan` set from the name suffix, so running
+`config subinterface add` first is not required. Existing long name rows are
+reused and are not migrated. The command prints the converted name when a long
+name input is stored as a short name.
+
+- Examples:
+
+  ```
+  admin@sonic:~$ sudo config interface ip add PortChannel02.100 8.100.0.1/24
+  PortChannel02.100 -> Po02.100
+  admin@sonic:~$ sudo config interface ip add Ethernet28_1.1000 9.28.1.2/24
+  Ethernet28_1.1000 -> Eth28_1.1000
+  admin@sonic:~$ sudo config interface ip add Eth8.100 8.100.1.1/24
+  ```
+
+  When the interface is referenced again (for example by FRR, a static route
+  or an automation script), use the stored name: `Po02.100`, `Eth28_1.1000` or
+  `Eth8.100` in the examples above. Existing long name subinterfaces keep
+  their long name.
+
 
 **config interface ip remove <interface_name> <ip_addr> (Versions >= 201904)**
 
@@ -13749,18 +13771,36 @@ This command is used to add a subinterface.
   - _vid_: VLAN ID (1-4094). Required for short name subinterfaces (e.g., Eth64.100, Po1.100). Optional for long name subinterfaces (e.g., Ethernet0.100, PortChannel1.100) where the VLAN ID can be inferred from the name suffix.
 
 - Notes:
-  - The total subinterface name length must not exceed 15 characters.
-  - On platforms with large interface indices (for example, `Ethernet1000`), use the short name form (for example, `Eth1000.100`) if the long name would exceed 15 characters.
-  - For long name subinterfaces, the extra `<vid>` argument can be omitted even though `config subinterface add --help` prints `<vid>`.
+  - New Ethernet/PortChannel subinterfaces are always created with the short name form:
+    - `Ethernet8.100` is created as `Eth8.100`
+    - `PortChannel02.100` is created as `Po02.100`
+    - `Ethernet28_1.1000` is created as `Eth28_1.1000`
+  - The total subinterface name length must not exceed 15 characters. Because only the short name is created, long names that exceed 15 characters (for example `PortChannel02.100` or `Ethernet28_1.1000`) are accepted as input and stored under their short name.
+  - The `VLAN_SUB_INTERFACE` object row is created together with its `vlan` field, so it is no longer necessary to run `config subinterface add` before `config interface ip add`.
+  - Existing long name subinterfaces are not migrated. If a long name row already exists (for example `Ethernet8.100`), configuring it again reuses that row instead of creating `Eth8.100`. Configuring the other form when only one exists also reuses the existing row and prints a notice.
+  - If both the long and the short name row exist for the same interface, the name is ambiguous; remove one of them first.
+  - An existing long name row longer than 15 characters cannot work and must be deleted before the name can be configured again.
+  - For long name subinterfaces, the extra `<vid>` argument can be omitted even though `config subinterface add --help` prints `<vid>`; an explicitly provided `<vid>` must match the name suffix.
+  - For short name subinterfaces, `<vid>` is required and is the encapsulation VLAN; the name suffix is the subinterface index.
 
-- Example (Create the subinterface with name "Ethernet0.100"):
+- Example (Create the subinterface "Ethernet0.100"; the row is stored as "Eth0.100" with `vlan=100`):
   ```
   admin@sonic:~$ sudo config subinterface add Ethernet0.100
   ```
 
-- Example (Create the subinterface with name "Eth64.100" with explicit VLAN ID):
+- Example (Create the subinterface with name "Eth64.100" and encap VLAN 100):
   ```
   admin@sonic:~$ sudo config subinterface add Eth64.100 100
+  ```
+
+- Example (Create "PortChannel02.100"; the row is stored as "Po02.100" with `vlan=100`):
+  ```
+  admin@sonic:~$ sudo config subinterface add PortChannel02.100
+  ```
+
+- Example (Create "Ethernet28_1.1000"; the row is stored as "Eth28_1.1000" with `vlan=1000`):
+  ```
+  admin@sonic:~$ sudo config subinterface add Ethernet28_1.1000 1000
   ```
 
 - Example (Multi-ASIC, create a subinterface in a specific namespace):
@@ -13787,7 +13827,7 @@ This command is used to delete a subinterface.
   - _-s,--redis-unix-socket-path_: Unix socket path for redis connection
 
 - Arguments:
-  - _subinterface_name_: Name of the subinterface to delete
+  - _subinterface_name_: Name of the subinterface to delete. Either the long or the short form is accepted; if only the other form exists, the existing row is deleted and a notice is printed. If neither form exists the command fails without touching the database.
 
 - Example (Delete the subinterface with name "Ethernet0.100"):
   ```

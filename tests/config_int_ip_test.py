@@ -142,6 +142,8 @@ class TestIntIp(object):
         obj = {'config_db': db.cfgdb}
 
         # remove vlan IP`s
+        # The subinterface netdev does not exist in the unit test environment,
+        # so the neighbor flush is skipped.
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             print(db.cfgdb.get_table('INTERFACE'))
             assert ('Ethernet16.16', '16.1.1.1/16') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
@@ -150,7 +152,7 @@ class TestIntIp(object):
                                    ["Ethernet16.16", "16.1.1.1/16"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
-            assert mock_run_command.call_count == 1
+            assert mock_run_command.call_count == 0
             # removing IP should only remove the INTERFACE,IP key. The regular INTERFACE key should still exists for sub interface
             assert ('Ethernet16.16', '16.1.1.1/16') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
             assert 'Ethernet16.16' in db.cfgdb.get_table('VLAN_SUB_INTERFACE')

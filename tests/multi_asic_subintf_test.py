@@ -25,15 +25,18 @@ class TestSubinterfaceMultiAsic(object):
                                ["Ethernet64.100"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert 'Ethernet64.100' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
-        assert cfgdb1.get_table('VLAN_SUB_INTERFACE')['Ethernet64.100']['admin_status'] == 'up'
+        # A new long name subinterface is stored under its short name.
+        assert 'Eth64.100' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        assert cfgdb1.get_table('VLAN_SUB_INTERFACE')['Eth64.100']['admin_status'] == 'up'
+        assert cfgdb1.get_table('VLAN_SUB_INTERFACE')['Eth64.100']['vlan'] == '100'
+        assert 'Ethernet64.100' not in cfgdb1.get_table('VLAN_SUB_INTERFACE')
 
         # Delete subinterface on asic1
         result = runner.invoke(config.config.commands["subinterface"].commands["del"],
                                ["Ethernet64.100"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert 'Ethernet64.100' not in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        assert 'Eth64.100' not in cfgdb1.get_table('VLAN_SUB_INTERFACE')
 
     def test_subintf_with_vlan_id_and_namespace(self):
         """Test adding subinterface with VLAN ID using namespace option"""
@@ -77,9 +80,9 @@ class TestSubinterfaceMultiAsic(object):
         print(result.exit_code, result.output)
         assert result.exit_code == 0
 
-        # Verify both subinterfaces exist in asic1
-        assert 'Ethernet64.100' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
-        assert 'Ethernet64.200' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        # Verify both subinterfaces exist in asic1 under their short names
+        assert 'Eth64.100' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        assert 'Eth64.200' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
 
         # Cleanup
         result = runner.invoke(config.config.commands["subinterface"].commands["del"],
@@ -167,7 +170,7 @@ class TestSubinterfaceMultiAsic(object):
                                ["Ethernet64.400"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert 'Ethernet64.400' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        assert 'Eth64.400' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
 
         # Try to add same subinterface again - should fail
         result = runner.invoke(config.config.commands["subinterface"].commands["add"],
@@ -187,9 +190,9 @@ class TestSubinterfaceMultiAsic(object):
         cfgdb1 = db.cfgdb_clients['asic1']
         obj = {'db': cfgdb1, 'namespace': 'asic1'}
 
-        # Subinterface name > 15 characters should fail
+        # The resulting short name exceeds 15 characters and should fail
         result = runner.invoke(config.config.commands["subinterface"].commands["add"],
-                               ["Ethernet64.000001", "1"], obj=obj)
+                               ["Eth64.0000000001", "1"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code != 0
         assert "Subinterface name length should not exceed 15 characters" in result.output
@@ -220,7 +223,7 @@ class TestSubinterfaceMultiAsic(object):
                                ["Ethernet64.600"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert 'Ethernet64.600' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
+        assert 'Eth64.600' in cfgdb1.get_table('VLAN_SUB_INTERFACE')
 
         # Try to add another subinterface with same encap vlan 600 - should fail
         result = runner.invoke(config.config.commands["subinterface"].commands["add"],
