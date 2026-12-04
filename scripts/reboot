@@ -35,7 +35,10 @@ if [ -e $VMCORE_FILE -a -s $VMCORE_FILE ]; then
         echo b > /proc/sysrq-trigger
 fi
 
-REBOOT_USER=$(logname)
+# Prefer the value passed into the detached unit; strip CR/LF from the cause file.
+REBOOT_USER="${SONIC_REBOOT_USER:-$(logname 2>/dev/null || true)}"
+REBOOT_USER="${REBOOT_USER//$'\r'/}"
+REBOOT_USER="${REBOOT_USER//$'\n'/}"
 PLATFORM=$(sonic-cfggen -H -v DEVICE_METADATA.localhost.platform)
 ASIC_TYPE=$(sonic-cfggen -y /etc/sonic/sonic_version.yml -v asic_type)
 SUBTYPE=$(sonic-cfggen -d -v DEVICE_METADATA.localhost.subtype)
@@ -142,18 +145,29 @@ function clear_warm_boot()
 
 SCRIPT=$0
 
+# Absolute path for re-exec (systemd-run units start in /).
+REBOOT_SCRIPT_PATH="${SCRIPT}"
+if [[ "${SCRIPT}" != */* ]]; then
+    REBOOT_SCRIPT_PATH=$(command -v "${SCRIPT}" 2>/dev/null || true)
+else
+    REBOOT_SCRIPT_PATH=$(readlink -f "${SCRIPT}" 2>/dev/null || true)
+fi
+REBOOT_SCRIPT_PATH="${REBOOT_SCRIPT_PATH:-${SCRIPT}}"
+
 function show_help_and_exit()
 {
     echo "Usage ${SCRIPT} [options]"
     echo "    Request rebooting the device. Invoke platform-specific tool when available."
     echo "    This script will shutdown syncd before rebooting."
+    echo "    When run from a terminal, schedule the reboot in the background and return immediately (use -b to run synchronously)."
     echo " "
     echo "    Available options:"
     echo "        -h, -? : getting this help"
     echo "        -d : DPU module name on a smart switch, option is invalid when on DPU"
     echo "        -p : Pre-shutdown steps on DPU, invalid on NPU"
-    echo "        -b : Enable the command to run in blocking mode"
-    echo "        -v : Print out detail logs. For blocking mode will print dots to identify the script is running"
+    echo "        -b : Run synchronously instead of scheduling in the background"
+    echo "        -v : Verbose logs (background: systemd unit journal; blocking: dots)"
+    echo "    Note: -p, -d and blocking_mode=true always run synchronously."
 
     exit ${EXIT_SUCCESS}
 }
@@ -182,7 +196,9 @@ function reboot_pre_check()
     fi
 
     # Verify the next image by sonic-installer
-    local message=$(sonic-installer verify-next-image 2>&1)
+    # Do not use 'local message=$(...)': it masks the command's exit status.
+    local message
+    message=$(sonic-installer verify-next-image 2>&1)
     if [ $? -ne 0 ]; then
         VERBOSE=yes debug "Failed to verify next image: ${message}"
         exit ${EXIT_SONIC_INSTALLER_VERIFY_REBOOT}
@@ -314,6 +330,61 @@ if [[ "$REBOOT_DPU" == "no" && "$PRE_SHUTDOWN" == "no" ]]; then
         VERBOSE=yes debug "Reboot aborted due to insufficient free disk space"
         exit ${EXIT_ERROR}
     fi
+fi
+
+# Default: schedule the reboot in a detached systemd unit and return immediately.
+# -b, blocking_mode=true, -p, -d, non-terminal invocations and a non-executable
+# re-exec path stay synchronous. Terminal-attached includes pty automation; such
+# automation must pass -b for synchronous completion. SONIC_REBOOT_DETACHED
+# prevents the re-executed script from detaching again.
+REBOOT_INTERACTIVE=no
+[[ -t 0 || -t 1 ]] && REBOOT_INTERACTIVE=yes
+[[ -x "${REBOOT_SCRIPT_PATH}" ]] || {
+    debug "WARNING: cannot re-execute ${REBOOT_SCRIPT_PATH}; running synchronously"
+    REBOOT_INTERACTIVE=no
+}
+
+if [[ "${SONIC_REBOOT_DETACHED:-}" != "1" && \
+      "${BLOCKING_MODE}" != "yes" && \
+      "${PRE_SHUTDOWN}" != "yes" && \
+      "${REBOOT_DPU}" != "yes" && \
+      "${REBOOT_INTERACTIVE}" == "yes" ]]; then
+    # Cheap synchronous checks: a known-bad reboot must not be reported as scheduled.
+    check_conflict_boot_in_fw_update
+    reboot_pre_check
+    if is_dpu; then
+        VERBOSE=yes debug "ERROR: '-p' option not specified for a DPU"
+        exit ${EXIT_ERROR}
+    fi
+    REBOOT_UNIT="sonic-reboot-$(date +%s)-$$"
+    # Keep the same PATH as sudo's secure_path (files/image_config/sudoers/sudoers).
+    REBOOT_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    REBOOT_LOG="/var/log/sonic-reboot.log"
+
+    if command -v systemd-run > /dev/null 2>&1; then
+        if REBOOT_SYSTEMD_RUN_OUTPUT=$(systemd-run --unit="${REBOOT_UNIT}" --no-block \
+                /usr/bin/env \
+                    SONIC_REBOOT_DETACHED=1 \
+                    SONIC_REBOOT_USER="${REBOOT_USER}" \
+                    PATH="${REBOOT_PATH}" \
+                    "${REBOOT_SCRIPT_PATH}" "$@" 2>&1); then
+            echo "Reboot scheduled in the background (systemd unit: ${REBOOT_UNIT})."
+            echo "If the device does not reboot, check: systemctl status ${REBOOT_UNIT}"
+            logger "Reboot scheduled in the background (systemd unit: ${REBOOT_UNIT})"
+            exit ${EXIT_SUCCESS}
+        fi
+        logger "Failed to schedule reboot with systemd-run: ${REBOOT_SYSTEMD_RUN_OUTPUT}"
+    fi
+
+    # Fallback without systemd-run; best effort (may be tied to the login session).
+    echo "Reboot scheduled in the background (log: ${REBOOT_LOG})."
+    logger "Reboot scheduled in the background without systemd-run (log: ${REBOOT_LOG})"
+    SONIC_REBOOT_DETACHED=1 \
+    SONIC_REBOOT_USER="${REBOOT_USER}" \
+    PATH="${REBOOT_PATH}" \
+        nohup "${REBOOT_SCRIPT_PATH}" "$@" < /dev/null &> "${REBOOT_LOG}" &
+    disown || /bin/true
+    exit ${EXIT_SUCCESS}
 fi
 
 # SmartSwitch NPU only: close the DHCP gate so DPUs that come back up during
