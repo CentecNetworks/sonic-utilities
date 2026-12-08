@@ -705,6 +705,49 @@ class TestConfigDPB(object):
 
         return
 
+    def test_validate_interface_mode_parent_naming(self):
+        '''
+        While broken out ("<parent>_<N>" naming), the parent interface is
+        absent from the PORT table; validation must still accept restoring it.
+        '''
+        def make_ctx(port_dict):
+            ctx = mock.MagicMock()
+            ctx.obj = {'config_db': mock.MagicMock()}
+            ctx.obj['config_db'].get_table.return_value = port_dict
+            return ctx
+
+        brkout_cfg = {"interfaces": {
+            "Ethernet30": {
+                "index": "4,4,4,4",
+                "lanes": "29,30,31,32",
+                "breakout_modes": {
+                    "1x100G[40G]": ["Eth4"],
+                    "4x25G[10G]": ["Eth4/1", "Eth4/2", "Eth4/3", "Eth4/4"]
+                }
+            }
+        }}
+
+        # 1) Restore scenario: parent absent from PORT, children present -> pass
+        ctx = make_ctx({'Ethernet30_1': {}, 'Ethernet30_2': {},
+                        'Ethernet30_3': {}, 'Ethernet30_4': {}})
+        with mock.patch('config.main.read_json_file', return_value=brkout_cfg):
+            assert config._validate_interface_mode(
+                ctx, 'unused.json', 'Ethernet30', '1x100G[40G]', '4x25G[10G]') is True
+
+        # 2) Untouched parent present in PORT -> pass (pre-existing behavior)
+        ctx = make_ctx({'Ethernet30': {}, 'Ethernet32': {}})
+        with mock.patch('config.main.read_json_file', return_value=brkout_cfg):
+            assert config._validate_interface_mode(
+                ctx, 'unused.json', 'Ethernet30', '4x25G[10G]', '1x100G[40G]') is True
+
+        # 3) Parent absent and no children -> reject
+        ctx = make_ctx({'Ethernet31': {}, 'Ethernet32': {}})
+        with mock.patch('config.main.read_json_file', return_value=brkout_cfg):
+            assert config._validate_interface_mode(
+                ctx, 'unused.json', 'Ethernet30', '4x25G[10G]', '1x100G[40G]') is False
+
+        return
+
     @classmethod
     def teardown_class(cls):
         print("TEARDOWN")

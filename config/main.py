@@ -245,7 +245,10 @@ def _validate_interface_mode(ctx, breakout_cfg_file, interface_name, target_brko
         return False
 
     # Check whether the  user-selected interface is part of  'port' table in config db.
-    if interface_name not in port_dict:
+    # While broken out, only "<parent>_<N>" children exist in PORT; accept the
+    # parent name so restoring the port is not rejected.
+    if interface_name not in port_dict and \
+        not any(port_name.startswith(interface_name + "_") for port_name in port_dict):
         click.secho("[ERROR] {} is not in port_dict".format(interface_name))
         return False
     click.echo("\nRunning Breakout Mode : {} \nTarget Breakout Mode : {}".format(cur_brkout_mode, target_brkout_mode))
