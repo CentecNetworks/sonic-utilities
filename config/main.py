@@ -6352,9 +6352,6 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
         if subintf_action == SUBINTF_ACTION_INVALID_LEGACY:
             ctx.fail("{} is an invalid legacy subinterface name (length > {}). Delete it first."
                      .format(interface_name, IFACE_NAME_MAX_LEN))
-        if subintf_action == SUBINTF_ACTION_REUSE_ALTERNATE:
-            click.echo("{} does not exist. Using existing subinterface {}."
-                       .format(supplied_subintf_name, interface_name))
 
         table_name = get_interface_table_name(interface_name)
         if table_name != "VLAN_SUB_INTERFACE":
@@ -6443,7 +6440,8 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
             if table_name == "VLAN_SUB_INTERFACE":
                 if subintf_action == SUBINTF_ACTION_CREATE_SHORT:
                     if interface_name != supplied_subintf_name:
-                        click.echo("{} -> {}".format(supplied_subintf_name, interface_name))
+                        click.echo("Converting subinterface {} to short name format {}"
+                                   .format(supplied_subintf_name, interface_name))
                     create_short_subintf(config_db, interface_name, subintf_vlan_id)
                 else:
                     config_db.set_entry(table_name, interface_name, {"admin_status": "up"})
@@ -6518,18 +6516,18 @@ def remove(ctx, interface_name, ip_addr):
         if not is_valid_subintf_vlan_id(interface_name):
             ctx.fail(SUBINTF_VLAN_ID_ERROR.format(interface_name=interface_name))
         try:
+            _, short_name, _ = get_subintf_name_forms(interface_name)
+            if short_name != interface_name:
+                interface_name = short_name
             interface_name, _, subintf_action, alternate_name, _ = \
                 resolve_subintf_name(config_db, interface_name, require_parent=False)
         except ValueError as err:
             ctx.fail("{}".format(err))
         if subintf_action == SUBINTF_ACTION_CREATE_SHORT:
             ctx.fail("{} does not exist".format(supplied_name))
-        if subintf_action == SUBINTF_ACTION_REUSE_ALTERNATE:
-            click.echo("{} does not exist. Operating on existing subinterface {}."
-                       .format(supplied_name, interface_name))
         elif subintf_action == SUBINTF_ACTION_CONFLICT_BOTH:
             click.echo("Warning: both {} and {} exist. Operating on {}."
-                       .format(supplied_name, alternate_name, supplied_name))
+                       .format(interface_name, alternate_name, interface_name))
 
     interface_addresses = get_interface_ipaddresses(config_db, interface_name)
     # If we deleting the last IP entry of the interface, check whether a static route present for the RIF
@@ -10758,9 +10756,6 @@ def del_subinterface(ctx, subinterface_name):
     if len(subintf_keys) > 1:
         click.echo("Warning: both {} and {} exist. Deleting both subinterfaces."
                    .format(subintf_keys[0], subintf_keys[1]))
-    elif subintf_keys[0] != subinterface_name:
-        click.echo("{} does not exist. Deleting existing subinterface {}."
-                   .format(subinterface_name, subintf_keys[0]))
 
     for key in subintf_keys:
         ips = [k[1] for k in config_db.get_table('VLAN_SUB_INTERFACE')
