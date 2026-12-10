@@ -48,7 +48,7 @@ class TestMacAgingTime:
             CFG_SWITCH_KEY,
             {CFG_SWITCH_FDB_AGING_TIME: str(value)}
         )
-        assert "FDB aging time set to {} seconds".format(value) in result.output
+        assert result.output == ""  # intentionally quiet: no echo on success
 
     @pytest.mark.parametrize("value", [
         FDB_AGING_TIME_MAX + 1,

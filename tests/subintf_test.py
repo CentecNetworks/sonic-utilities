@@ -584,7 +584,7 @@ class TestSubinterfaceIpShortName(object):
         result = self.ip_add(runner, db, "PortChannel0002.100", "8.100.0.1/24")
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert "PortChannel0002.100 -> Po0002.100" in result.output
+        assert "Converting subinterface PortChannel0002.100 to short name format Po0002.100" in result.output
 
         subintf_db = db.cfgdb.get_table('VLAN_SUB_INTERFACE')
         assert 'Po0002.100' in subintf_db
@@ -613,7 +613,7 @@ class TestSubinterfaceIpShortName(object):
         result = self.ip_add(runner, db, "Ethernet28_1.1000", "9.28.1.2/24")
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert "Ethernet28_1.1000 -> Eth28_1.1000" in result.output
+        assert "Converting subinterface Ethernet28_1.1000 to short name format Eth28_1.1000" in result.output
         subintf_db = db.cfgdb.get_table('VLAN_SUB_INTERFACE')
         assert subintf_db['Eth28_1.1000']['vlan'] == '1000'
         assert ('Eth28_1.1000', '9.28.1.2/24') in subintf_db
@@ -638,7 +638,7 @@ class TestSubinterfaceIpShortName(object):
         result = self.ip_add(runner, db, "Ethernet44.100", "8.100.1.1/24")
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert "Using existing subinterface Eth44.100" in result.output
+        assert result.output == ""  # quiet: reuse of existing short row prints nothing
         subintf_db = db.cfgdb.get_table('VLAN_SUB_INTERFACE')
         assert ('Eth44.100', '8.100.1.1/24') in subintf_db
         assert 'Ethernet44.100' not in subintf_db
@@ -695,7 +695,7 @@ class TestSubinterfaceIpShortName(object):
         result = self.ip_remove(runner, db, "PortChannel0002.100", "8.100.0.1/24")
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert "Operating on existing subinterface Po0002.100" in result.output
+        assert result.output == ""  # quiet: operating on existing short row prints nothing
         subintf_db = db.cfgdb.get_table('VLAN_SUB_INTERFACE')
         assert ('Po0002.100', '8.100.0.1/24') not in subintf_db
         assert ('Po0002.100', '8.100.0.2/24') in subintf_db
