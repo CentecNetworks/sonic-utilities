@@ -11,6 +11,7 @@ from utilities_common import multi_asic as multi_asic_util
 ALL_PRIORITIES = [str(x) for x in range(8)]
 PRIORITY_STATUS = ['on', 'off']
 PORT_TABLE_NAME = "PORT"
+PORTCHANNEL_TABLE_NAME = "PORTCHANNEL"
 PORT_QOS_MAP_TABLE_NAME = "PORT_QOS_MAP"
 
 
@@ -38,11 +39,24 @@ class Pfc(object):
         with open(self.test_filename, "w") as fd:
             json.dump(self.updated_port_tables, fd)
 
+    # physical PORT only; reject PortChannel and keep the original not-found message
+    def check_interface(self, interface):
+        if self.config_db.get_entry(PORT_TABLE_NAME, interface):
+            return True
+        if self.config_db.get_entry(PORTCHANNEL_TABLE_NAME, interface):
+            click.echo("Interface '{0}' is not a physical port".format(interface))
+            return False
+        namespace_str = " for Namespace {}".format(self.multi_asic.current_namespace) if multi_asic.is_multi_asic() else ''
+        click.echo('Cannot find interface {0}{1}'.format(interface, namespace_str))
+        return False
+
     @multi_asic_util.run_on_multi_asic
     def configPfcAsym(self, interface, pfc_asym):
         """
         PFC handler to configure asymmetric PFC.
         """
+        if not self.check_interface(interface):
+            return
         self.config_db.mod_entry(PORT_TABLE_NAME, interface, {'pfc_asym': pfc_asym})
         self.dump_config_to_json(PORT_TABLE_NAME, self.multi_asic.current_namespace)
 
@@ -55,6 +69,8 @@ class Pfc(object):
         header = ('Interface', 'Asymmetric')
 
         if interface:
+            if not self.check_interface(interface):
+                return
             db_keys = self.config_db.keys(self.config_db.CONFIG_DB, 'PORT|{0}'.format(interface))
         else:
             db_keys = self.config_db.keys(self.config_db.CONFIG_DB, 'PORT|*')
@@ -78,8 +94,7 @@ class Pfc(object):
 
     @multi_asic_util.run_on_multi_asic
     def configPfcPrio(self, status, interface, priority):
-        if interface not in self.config_db.get_keys(PORT_QOS_MAP_TABLE_NAME):
-            click.echo('Cannot find interface {0}'.format(interface))
+        if not self.check_interface(interface):
             return
 
         """Current lossless priorities on the interface"""
@@ -120,14 +135,10 @@ class Pfc(object):
         intfs = self.config_db.get_keys('PORT_QOS_MAP')
 
         """The user specifies an interface but we cannot find it"""
-        namespace_str = f"Namespace {self.multi_asic.current_namespace}" if multi_asic.is_multi_asic() else ''
-        if interface and interface not in intfs:
-            if multi_asic.is_multi_asic():
-                click.echo('Cannot find interface {0} for {1}'.format(interface, namespace_str))
-            else:
-                click.echo('Cannot find interface {0}'.format(interface))
+        if interface and not self.check_interface(interface):
             return
 
+        namespace_str = f"Namespace {self.multi_asic.current_namespace}" if multi_asic.is_multi_asic() else ''
         if interface:
             intfs = [interface]
 

@@ -40,6 +40,7 @@ DEFAULT_POLL_INTERVAL = 200
 DEFAULT_PORT_NUM = 32
 DEFAULT_ACTION = 'drop'
 DEFAULT_PFC_HISTORY_STATUS = "disable"
+MAX_PFCWD_PRIORITIES = 2
 
 STATS_DESCRIPTION = [
     ('STORM DETECTED/RESTORED', 'PFC_WD_QUEUE_STATS_DEADLOCK_DETECTED', 'PFC_WD_QUEUE_STATS_DEADLOCK_RESTORED'),
@@ -117,6 +118,16 @@ def get_bp_ports(db):
            and candidates[port].get('role') == 'Int':
             bp_ports.append(port)
     return bp_ports
+
+
+# unique valid PFC priorities (0-7) from pfc_enable value
+def get_pfc_enabled_priorities(pfc_status):
+    priorities = set()
+    for item in (pfc_status or '').split(','):
+        item = item.strip()
+        if item.isdigit() and 0 <= int(item) <= 7:
+            priorities.add(item)
+    return priorities
 
 
 class PfcwdCli(object):
@@ -281,6 +292,14 @@ class PfcwdCli(object):
             log.log_warning("SKIPPED: PFC is not enabled on port: {}".format(port), also_print_to_console=True)
             return
 
+        priorities = get_pfc_enabled_priorities(pfc_status)
+        if len(priorities) > MAX_PFCWD_PRIORITIES:
+            log.log_warning(
+                "SKIPPED: PFC watchdog supports at most {} priorities on port: {} (currently {}: {}), please turn off some PFC priorities".format(
+                    MAX_PFCWD_PRIORITIES, port, len(priorities), ','.join(sorted(priorities, key=int))),
+                also_print_to_console=True)
+            return
+
         if overwrite:
             # don't clear existing pfc history setting unless set explicitly
             cur_pfc_history = self.config_db.get_entry(
@@ -405,9 +424,10 @@ class PfcwdCli(object):
         """Count the ports that PFC watchdog will actually be configured on.
 
         verify_pfc_enable_status_per_port() skips any port that has no 'pfc_enable' in
-        PORT_QOS_MAP, so these are the ports that receive a PFC_WD entry and contribute
-        watchdog polling load. Counting every PORT entry instead would inflate the timers
-        on behalf of ports that never get a watchdog.
+        PORT_QOS_MAP or has more than MAX_PFCWD_PRIORITIES PFC-enabled priorities, so
+        these are the ports that receive a PFC_WD entry and contribute watchdog polling
+        load. Counting every PORT entry instead would inflate the timers on behalf of
+        ports that never get a watchdog.
 
         Args:
             ports (list): Candidate ports, i.e. the external and backplane ports.
@@ -416,10 +436,12 @@ class PfcwdCli(object):
             int: Number of the given ports that have PFC enabled.
         """
         port_qos_map = self.config_db.get_table(PORT_QOS_MAP)
-        return sum(
-            1 for port in ports
-            if port_qos_map.get(port, {}).get('pfc_enable') is not None
-        )
+        count = 0
+        for port in ports:
+            pfc_status = port_qos_map.get(port, {}).get('pfc_enable')
+            if pfc_status is not None and len(get_pfc_enabled_priorities(pfc_status)) <= MAX_PFCWD_PRIORITIES:
+                count += 1
+        return count
 
     @multi_asic_util.run_on_multi_asic
     def start_default(self):
