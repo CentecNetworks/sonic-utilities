@@ -217,7 +217,7 @@ def {{ table.name }}():
              invoke_without_command=True)
 @clicommon.pass_db
 def {{ name }}(db):
-    """ {{ object.description }} [Callable command group] """
+    """ {{ object.description or table.description or 'Show ' ~ cli_name(name) ~ ' configuration' }} """
 
     header = {{ gen_header(object["keys"] + object.attrs) }}
     body = []

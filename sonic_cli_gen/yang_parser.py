@@ -363,7 +363,7 @@ def get_description(y_entity: OrderedDict) -> str:
     """
 
     if y_entity.get('description') is not None:
-        return y_entity.get('description').get('text')
+        return ' '.join(y_entity.get('description').get('text').split())
     else:
         return ''
 
