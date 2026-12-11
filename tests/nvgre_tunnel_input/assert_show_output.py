@@ -25,10 +25,10 @@ tunnel_2       10.0.0.2
 
 
 show_nvgre_tunnel_maps="""\
-TUNNEL NAME    TUNNEL MAP NAME    VLAN ID    VSID
+TUNNEL NAME    TUNNEL MAP NAME      VLAN ID    VSID
 -------------  -----------------  ---------  ------
-tunnel_1       Vlan1000           1000       5000
-tunnel_1       Vlan2000           2000       6000
+tunnel_1       Vlan1000                1000    5000
+tunnel_1       Vlan2000                2000    6000
 """
 
 

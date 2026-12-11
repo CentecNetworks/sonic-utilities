@@ -1,11 +1,16 @@
 """
-Auto-generated show CLI plugin for NVGRE Tunnel feature.
+Auto-generated show CLI plugin.
+
+
 """
 
 import click
 import tabulate
 import natsort
 import utilities_common.cli as clicommon
+
+
+
 
 
 def format_attr_value(entry, attr):
@@ -39,18 +44,38 @@ def format_group_value(entry, attrs):
     for attr in attrs:
         if entry.get(attr["name"]):
             data.append((attr["name"] + ":", format_attr_value(entry, attr)))
-    return tabulate.tabulate(data, tablefmt="plain", numalign="left")
+    return tabulate.tabulate(data, tablefmt="plain")
 
 
-@click.group(
-    name="nvgre-tunnel",
-    cls=clicommon.AliasedGroup,
-    invoke_without_command=True)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@click.group(name="nvgre-tunnel",
+             cls=clicommon.AliasedGroup,
+             invoke_without_command=True)
 @clicommon.pass_db
 def NVGRE_TUNNEL(db):
-    """  [Callable command group] """
+    """ NVGRE tunnel endpoint definitions. """
 
-    header = [ "TUNNEL NAME", "SRC IP" ]
+    header = [
+"TUNNEL NAME",
+"SRC IP",
+]
 
     body = []
 
@@ -60,38 +85,42 @@ def NVGRE_TUNNEL(db):
         if not isinstance(key, tuple):
             key = (key,)
 
-            row = [*key] + [
-                format_attr_value(
-                    entry,
-                    {
-                        'name': 'src_ip',
-                        'description': 'Source IP address',
-                        'is-leaf-list': False,
-                        'is-mandatory': True,
-                        'group': ''
-                    }
-                )
-            ]
+        row = [*key] + [
+    format_attr_value(
+        entry,
+        {'name': 'src_ip', 'description': 'Source IP address', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+]
 
         body.append(row)
 
-    click.echo(tabulate.tabulate(body, header, numalign="left"))
+    click.echo(tabulate.tabulate(body, header))
 
 
-@click.group(
-    name="nvgre-tunnel-map",
-    cls=clicommon.AliasedGroup,
-    invoke_without_command=True)
+
+
+
+
+
+
+
+
+
+
+
+@click.group(name="nvgre-tunnel-map",
+             cls=clicommon.AliasedGroup,
+             invoke_without_command=True)
 @clicommon.pass_db
 def NVGRE_TUNNEL_MAP(db):
-    """  [Callable command group] """
+    """ Mappings between VLAN and VSID for an NVGRE tunnel. """
 
     header = [
-        "TUNNEL NAME",
-        "TUNNEL MAP NAME",
-        "VLAN ID",
-        "VSID"
-    ]
+"TUNNEL NAME",
+"TUNNEL MAP NAME",
+"VLAN ID",
+"VSID",
+]
 
     body = []
 
@@ -102,31 +131,21 @@ def NVGRE_TUNNEL_MAP(db):
             key = (key,)
 
         row = [*key] + [
-            format_attr_value(
-                entry,
-                {
-                    'name': 'vlan_id',
-                    'description': 'VLAN identifier',
-                    'is-leaf-list': False,
-                    'is-mandatory': True,
-                    'group': ''
-                }
-            ),
-            format_attr_value(
-                entry,
-                {
-                    'name': 'vsid',
-                    'description': 'Virtual Subnet Identifier',
-                    'is-leaf-list': False,
-                    'is-mandatory': True,
-                    'group': ''
-                }
-            )
-        ]
+    format_attr_value(
+        entry,
+        {'name': 'vlan_id', 'description': 'VLAN identifier', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'vsid', 'description': 'Virtual Subnet Identifier', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+]
 
         body.append(row)
 
-    click.echo(tabulate.tabulate(body, header, numalign="left"))
+    click.echo(tabulate.tabulate(body, header))
+
+
 
 
 def register(cli):

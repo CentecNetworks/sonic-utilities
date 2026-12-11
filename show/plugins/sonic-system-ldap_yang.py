@@ -10,6 +10,9 @@ import natsort
 import utilities_common.cli as clicommon
 
 
+
+
+
 def format_attr_value(entry, attr):
     """ Helper that formats attribute to be presented in the table output.
 
@@ -26,14 +29,53 @@ def format_attr_value(entry, attr):
     return entry.get(attr["name"], "N/A")
 
 
+def format_group_value(entry, attrs):
+    """ Helper that formats grouped attribute to be presented in the table output.
+
+    Args:
+        entry (Dict[str, str]): CONFIG DB entry configuration.
+        attrs (List[Dict]): Attributes metadata that belongs to the same group.
+
+    Returns:
+        str: formatted group attributes.
+    """
+
+    data = []
+    for attr in attrs:
+        if entry.get(attr["name"]):
+            data.append((attr["name"] + ":", format_attr_value(entry, attr)))
+    return tabulate.tabulate(data, tablefmt="plain")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 @click.group(name="ldap-server",
              cls=clicommon.AliasedGroup,
              invoke_without_command=True)
 @clicommon.pass_db
 def LDAP_SERVER(db):
-    """  [Callable command group] """
+    """ An LDAP server entry identified by hostname or IP address. """
 
-    header = ["HOSTNAME", "PRIORITY"]
+    header = [
+"HOSTNAME",
+"PRIORITY",
+]
 
     body = []
 
@@ -44,86 +86,84 @@ def LDAP_SERVER(db):
             key = (key,)
 
         row = [*key] + [
-            format_attr_value(
-                entry,
-                {'name': 'priority', 'description': 'Server priority',
-                 'is-leaf-list': False, 'is-mandatory': False, 'group': ''}),
-                 ]
+    format_attr_value(
+        entry,
+        {'name': 'priority', 'description': 'Server selection priority; higher values are tried first.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+]
 
         body.append(row)
 
     click.echo(tabulate.tabulate(body, header))
 
 
+
+
+
 @click.group(name="ldap",
              cls=clicommon.AliasedGroup)
 def LDAP():
-    """  """
+    """ Global LDAP client configuration parameters. """
 
     pass
+
 
 
 @LDAP.command(name="global")
 @clicommon.pass_db
 def LDAP_global(db):
-    """  """
+    """ Global LDAP connection and authentication settings. """
 
     header = [
-        "BIND DN",
-        "BIND PASSWORD",
-        "BIND TIMEOUT",
-        "VERSION",
-        "BASE DN",
-        "PORT",
-        "TIMEOUT",
-        ]
+"BIND DN",
+"BIND PASSWORD",
+"BIND TIMEOUT",
+"VERSION",
+"BASE DN",
+"PORT",
+"TIMEOUT",
+]
 
     body = []
 
     table = db.cfgdb.get_table("LDAP")
     entry = table.get("global", {})
     row = [
-        format_attr_value(
-            entry,
-            {'name': 'bind_dn', 'description': 'LDAP global bind dn', 'is-leaf-list': False,
-             'is-mandatory': False, 'group': ''}
-        ),
-        format_attr_value(
-            entry,
-            {
-                'name': 'bind_password', 'description': 'Shared secret used for encrypting the communication',
-                'is-leaf-list': False, 'is-mandatory': False, 'group': ''
-            }
-        ),
-        format_attr_value(
-            entry,
-            {'name': 'bind_timeout', 'description': 'Ldap bind timeout', 'is-leaf-list': False,
-             'is-mandatory': False, 'group': ''}
-        ),
-        format_attr_value(
-            entry,
-            {'name': 'version', 'description': 'Ldap version', 'is-leaf-list': False,
-             'is-mandatory': False, 'group': ''}
-        ),
-        format_attr_value(
-            entry,
-            {'name': 'base_dn', 'description': 'Ldap user base dn', 'is-leaf-list': False,
-             'is-mandatory': False, 'group': ''}
-        ),
-        format_attr_value(
-            entry,
-            {'name': 'port', 'description': 'TCP port to communicate with LDAP server',
-             'is-leaf-list': False, 'is-mandatory': False, 'group': ''}
-        ),
-        format_attr_value(
-            entry,
-            {'name': 'timeout', 'description': 'Ldap timeout duration in sec', 'is-leaf-list': False,
-             'is-mandatory': False, 'group': ''}
-        ),
-    ]
+    format_attr_value(
+        entry,
+        {'name': 'bind_dn', 'description': 'Distinguished name used to bind to the LDAP server.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'bind_password', 'description': 'Password used to authenticate the bind DN with the LDAP server.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'bind_timeout', 'description': 'Timeout in seconds for LDAP bind operations.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'version', 'description': 'LDAP protocol version to use when communicating with the server.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'base_dn', 'description': 'Base distinguished name for LDAP user searches.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'port', 'description': 'TCP port to communicate with LDAP server', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'timeout', 'description': 'Timeout in seconds for LDAP search and query operations.', 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+]
 
     body.append(row)
     click.echo(tabulate.tabulate(body, header))
+
+
+
 
 
 def register(cli):
@@ -143,3 +183,4 @@ def register(cli):
     if cli_node.name in cli.commands:
         raise Exception(f"{cli_node.name} already exists in CLI")
     cli.add_command(LDAP)
+

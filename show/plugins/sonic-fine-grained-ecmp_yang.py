@@ -1,11 +1,16 @@
 """
 Auto-generated show CLI plugin.
+
+
 """
 
 import click
 import tabulate
 import natsort
 import utilities_common.cli as clicommon
+
+
+
 
 
 def format_attr_value(entry, attr):
@@ -42,19 +47,37 @@ def format_group_value(entry, attrs):
     return tabulate.tabulate(data, tablefmt="plain")
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 @click.group(name="fg-nhg",
              cls=clicommon.AliasedGroup,
              invoke_without_command=True)
 @clicommon.pass_db
 def FG_NHG(db):
-    """  [Callable command group] """
+    """ Fine-grained ECMP next-hop group definitions """
 
     header = [
-        "NAME",
-        "BUCKET SIZE",
-        "MATCH MODE",
-        "MAX NEXT HOPS",
-        ]
+"NAME",
+"BUCKET SIZE",
+"MATCH MODE",
+"MAX NEXT HOPS",
+]
 
     body = []
 
@@ -65,30 +88,34 @@ def FG_NHG(db):
             key = (key,)
 
         row = [*key] + [
-            format_attr_value(
-                entry,
-                {'name': 'bucket_size', 'description': 'total hash bucket size desired, recommended value of Lowest Common\
-                  Multiple of 1..max-next-hops', 'is-leaf-list': False, 'is-mandatory': True, 'group': ''}
-            ),
-            format_attr_value(
-                entry,
-                {'name': 'match_mode', 'description': 'The filtering method used to identify when to use Fine Grained vs \
-                  regular route handling. \
-                    -- nexthop-based filters on nexthop IPs only. \
-                    -- route-based filters on both prefix and nexthop IPs. \
-                    -- prefix-based filters on prefix only.', 'is-leaf-list': False, 'is-mandatory': True, 'group': ''}
-            ),
-            format_attr_value(
-                entry,
-                {'name': 'max_next_hops', 'description': 'Applicable only for match_mode = prefix-based. Maximum number \
-                  of nexthops that will be\nreceived in route updates for any of the prefixes that match FG_NHG_PREFIX \
-                  for this FG_NHG.', 'is-leaf-list': False, 'is-mandatory': True, 'group': ''}
-            ),
-        ]
+    format_attr_value(
+        entry,
+        {'name': 'bucket_size', 'description': 'total hash bucket size desired, recommended value of Lowest Common\nMultiple of 1..{max # of next-hops}', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'match_mode', 'description': ' The filtering method used to identify when to use Fine Grained vs regular route handling.\n   -- nexthop-based filters on nexthop IPs only.\n   -- route-based filters on both prefix and nexthop IPs.\n   -- prefix-based filters on prefix only.', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'max_next_hops', 'description': 'Applicable only for match_mode = prefix-based. Maximum number of nexthops that will be\nreceived in route updates for any of the prefixes that match FG_NHG_PREFIX for this FG_NHG.', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+]
 
         body.append(row)
 
     click.echo(tabulate.tabulate(body, header))
+
+
+
+
+
+
+
+
+
+
+
 
 
 @click.group(name="fg-nhg-prefix",
@@ -96,12 +123,12 @@ def FG_NHG(db):
              invoke_without_command=True)
 @clicommon.pass_db
 def FG_NHG_PREFIX(db):
-    """  [Callable command group] """
+    """ IP prefixes associated with fine-grained ECMP next-hop groups """
 
     header = [
-        "IP PREFIX",
-        "FG NHG"
-    ]
+"IP PREFIX",
+"FG NHG",
+]
 
     body = []
 
@@ -112,16 +139,26 @@ def FG_NHG_PREFIX(db):
             key = (key,)
 
         row = [*key] + [
-            format_attr_value(
-                entry,
-                {'name': 'FG_NHG', 'description': 'Fine Grained next-hop group name', 'is-leaf-list': False,
-                 'is-mandatory': True, 'group': ''}
-            ),
-        ]
+    format_attr_value(
+        entry,
+        {'name': 'FG_NHG', 'description': 'Fine Grained next-hop group name', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+]
 
         body.append(row)
 
     click.echo(tabulate.tabulate(body, header))
+
+
+
+
+
+
+
+
+
+
+
 
 
 @click.group(name="fg-nhg-member",
@@ -129,14 +166,14 @@ def FG_NHG_PREFIX(db):
              invoke_without_command=True)
 @clicommon.pass_db
 def FG_NHG_MEMBER(db):
-    """  [Callable command group] """
+    """ Next-hop IP members belonging to fine-grained ECMP groups """
 
     header = [
-        "NEXT HOP IP",
-        "FG NHG",
-        "BANK",
-        "LINK"
-    ]
+"NEXT HOP IP",
+"FG NHG",
+"BANK",
+"LINK",
+]
 
     body = []
 
@@ -147,27 +184,25 @@ def FG_NHG_MEMBER(db):
             key = (key,)
 
         row = [*key] + [
-            format_attr_value(
-                entry,
-                {'name': 'FG_NHG', 'description': 'Fine Grained next-hop group name', 'is-leaf-list': False,
-                 'is-mandatory': True, 'group': ''}
-            ),
-            format_attr_value(
-                entry,
-                {'name': 'bank', 'description': 'An index which specifies a bank/group in which the \
-                  redistribution is performed', 'is-leaf-list': False, 'is-mandatory': True, 'group': ''}
-            ),
-            format_attr_value(
-                entry,
-                {'name': 'link', 'description': "Link associated with next-hop-ip, if configured, enables \
-                  next-hop withdrawal/addition per link's operational state changes",
-                 'is-leaf-list': False, 'is-mandatory': False, 'group': ''}
-            ),
-        ]
+    format_attr_value(
+        entry,
+        {'name': 'FG_NHG', 'description': 'Fine Grained next-hop group name', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'bank', 'description': 'An index which specifies a bank/group in which the redistribution is performed', 'is-leaf-list': False, 'is-mandatory': True}
+    ),
+    format_attr_value(
+        entry,
+        {'name': 'link', 'description': "Link associated with next-hop-ip, if configured, enables next-hop withdrawal/addition\nper link's operational state changes", 'is-leaf-list': False, 'is-mandatory': False}
+    ),
+]
 
         body.append(row)
 
     click.echo(tabulate.tabulate(body, header))
+
+
 
 
 def register(cli):
@@ -179,8 +214,16 @@ def register(cli):
         Exception: when root CLI already has a command
                    we are trying to register.
     """
-    cli_nodes = [FG_NHG, FG_NHG_PREFIX, FG_NHG_MEMBER]
-    for cli_node in cli_nodes:
-        if cli_node.name in cli.commands:
-            raise Exception(f"{cli_node.name} already exists in CLI")
-        cli.add_command(cli_node)
+    cli_node = FG_NHG
+    if cli_node.name in cli.commands:
+        raise Exception(f"{cli_node.name} already exists in CLI")
+    cli.add_command(FG_NHG)
+    cli_node = FG_NHG_PREFIX
+    if cli_node.name in cli.commands:
+        raise Exception(f"{cli_node.name} already exists in CLI")
+    cli.add_command(FG_NHG_PREFIX)
+    cli_node = FG_NHG_MEMBER
+    if cli_node.name in cli.commands:
+        raise Exception(f"{cli_node.name} already exists in CLI")
+    cli.add_command(FG_NHG_MEMBER)
+
