@@ -27,11 +27,11 @@ ENI     ENI_REDIRECT  Ethernet104     Contains Mock Rules for ENI Based Forwardi
 APPL_DB_ACL_SHOW_RULE = """\
 Table    Rule                      Priority    Action               Match                             Status
 -------  ------------------------  ----------  -------------------  --------------------------------  --------
+ENI      Vnet100_F4939FEFC47E_IN   9996        REDIRECT: 10.0.0.75  DST_IP: 10.2.0.1/32               N/A
+                                                                    INNER_DST_MAC: f4:93:9f:ef:c4:7e
 ENI      Vnet100_F4939FEFC47E_OUT  9997        REDIRECT: 10.0.0.75  DST_IP: 10.2.0.1/32               Active
                                                                     INNER_SRC_MAC: f4:93:9f:ef:c4:7e
                                                                     TUNNEL_VNI: 4321
-ENI      Vnet100_F4939FEFC47E_IN   9996        REDIRECT: 10.0.0.75  DST_IP: 10.2.0.1/32               N/A
-                                                                    INNER_DST_MAC: f4:93:9f:ef:c4:7e
 """
 
 @pytest.fixture()
@@ -85,6 +85,21 @@ class TestShowACLSingleASIC(object):
         result_top = result.output.split('\n')[2]
         expected_output = "DATAACL_5  RULE_1        9999  FORWARD   IP_PROTOCOL: 126  Active"
         assert result_top == expected_output
+
+    def test_show_acl_rule_sorted_by_numeric_priority(self, setup_teardown_single_asic, capsys):
+        # PRIORITY sorts numerically ascending (9, 10, 90, 100), not lexicographically.
+        aclloader = AclLoader()
+        aclloader.get_rules_db_info = lambda: {
+            ("TBL", "R9"): {"PRIORITY": "9", "PACKET_ACTION": "DROP", "SRC_IP": "1.1.1.1/32"},
+            ("TBL", "R100"): {"PRIORITY": "100", "PACKET_ACTION": "DROP", "SRC_IP": "2.2.2.2/32"},
+            ("TBL", "R10"): {"PRIORITY": "10", "PACKET_ACTION": "DROP", "SRC_IP": "3.3.3.3/32"},
+            ("TBL", "R90"): {"PRIORITY": "90", "PACKET_ACTION": "DROP", "SRC_IP": "4.4.4.4/32"},
+            ("TBL", "RNA"): {"PACKET_ACTION": "DROP", "SRC_IP": "5.5.5.5/32"},
+        }
+        aclloader.acl_rule_status = {}
+        aclloader.show_rule(None, None, False)
+        rows = capsys.readouterr().out.splitlines()[2:]  # skip header + separator
+        assert [r.split()[2] for r in rows] == ["9", "10", "90", "100", "N/A"]
 
 
 class TestShowACLMultiASIC(object):

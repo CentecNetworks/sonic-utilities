@@ -116,7 +116,7 @@ class AclLoader(object):
         "IP_L2TP": 115
     }
 
-    def __init__(self):
+    def __init__(self, namespace=None):
         self.yang_acl = None
         self.requested_session = None
         self.mirror_stage = None
@@ -135,11 +135,17 @@ class AclLoader(object):
         self.acl_table_status = {}
         self.acl_rule_status = {}
 
-        self.configdb = ConfigDBConnector()
+        if namespace:
+            # Namespace scoped: skip the per-NPU aggregation below.
+            self.configdb = ConfigDBConnector(namespace=namespace)
+            self.statedb = SonicV2Connector(namespace=namespace)
+            self.appldb = SonicV2Connector(namespace=namespace)
+        else:
+            self.configdb = ConfigDBConnector()
+            self.statedb = SonicV2Connector(host="127.0.0.1")
+            self.appldb = SonicV2Connector(host="127.0.0.1")
         self.configdb.connect()
-        self.statedb = SonicV2Connector(host="127.0.0.1")
         self.statedb.connect(self.statedb.STATE_DB)
-        self.appldb = SonicV2Connector(host="127.0.0.1")
         self.appldb.connect(self.statedb.APPL_DB)
 
         # For multi-npu architecture we will have both global and per front asic namespace.
@@ -160,12 +166,13 @@ class AclLoader(object):
 
         # Getting all front asic namespace and correspding config and state DB connector
 
-        namespaces = multi_asic.get_all_namespaces()
-        for front_asic_namespaces in namespaces['front_ns']:
-            self.per_npu_configdb[front_asic_namespaces] = ConfigDBConnector(namespace=front_asic_namespaces)
-            self.per_npu_configdb[front_asic_namespaces].connect()
-            self.per_npu_statedb[front_asic_namespaces] = SonicV2Connector(namespace=front_asic_namespaces)
-            self.per_npu_statedb[front_asic_namespaces].connect(self.per_npu_statedb[front_asic_namespaces].STATE_DB)
+        if not namespace:
+            namespaces = multi_asic.get_all_namespaces()
+            for front_asic_namespaces in namespaces['front_ns']:
+                self.per_npu_configdb[front_asic_namespaces] = ConfigDBConnector(namespace=front_asic_namespaces)
+                self.per_npu_configdb[front_asic_namespaces].connect()
+                self.per_npu_statedb[front_asic_namespaces] = SonicV2Connector(namespace=front_asic_namespaces)
+                self.per_npu_statedb[front_asic_namespaces].connect(self.per_npu_statedb[front_asic_namespaces].STATE_DB)
 
         self.read_tables_info()
         self.read_rules_info()
@@ -1088,13 +1095,25 @@ class AclLoader(object):
         print(tabulate.tabulate(data, headers=header, tablefmt="simple", missingval=""))
 
 
-    def show_rule(self, table_name, rule_id):
+    def show_rule(self, table_name, rule_id, json_output=False):
         """
         Show ACL rules configuration.
         :param table_name: Optional. ACL table name. Filter rules by specified table name.
         :param rule_id: Optional. ACL rule name. Filter rule by specified rule name.
+        :param json_output: Optional. Print the raw CONFIG_DB ACL_RULE entries in JSON.
         :return:
         """
+        if json_output:
+            json_data = {}
+            for (tname, rid), val in self.get_rules_db_info().items():
+                if table_name and table_name != tname:
+                    continue
+                if rule_id and rule_id != rid:
+                    continue
+                json_data["{}|{}".format(tname, rid)] = val
+            print(json.dumps(json_data, indent=4, sort_keys=True))
+            return
+
         header = ("Table", "Rule", "Priority", "Action", "Match", "Status")
 
         def pop_priority(val):
@@ -1154,7 +1173,10 @@ class AclLoader(object):
 
             raw_data.append([priority, rule_data])
 
-        raw_data.sort(key=lambda x: x[0], reverse=True)
+        # PRIORITY is a string in the DB; sort numerically ascending
+        # (lower number = higher precedence: 9, 10, 90, 100), "N/A" last.
+        raw_data.sort(key=lambda x: int(x[0]) if str(x[0]).isdigit()
+                      else float("inf"))
 
         data = []
         for _, d in raw_data:
@@ -1187,13 +1209,16 @@ def show(ctx):
 
 @show.command()
 @click.argument('table_name', type=click.STRING, required=False)
+@click.option('-n', '--namespace', default=None, help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
 @click.pass_context
-def table(ctx, table_name):
+def table(ctx, table_name, namespace):
     """
     Show ACL tables configuration.
     :return:
     """
     acl_loader = ctx.obj["acl_loader"]
+    if namespace:
+        acl_loader = AclLoader(namespace=namespace)
     acl_loader.show_table(table_name)
 
 
@@ -1224,14 +1249,18 @@ def policer(ctx, policer_name):
 @show.command()
 @click.argument('table_name', type=click.STRING, required=False)
 @click.argument('rule_id', type=click.STRING, required=False)
+@click.option('--json', 'json_output', is_flag=True, help='Print the rules in JSON (CONFIG_DB entries, merged with rules that only exist in APPL_DB; raw DB values)')
+@click.option('-n', '--namespace', default=None, help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
 @click.pass_context
-def rule(ctx, table_name, rule_id):
+def rule(ctx, table_name, rule_id, json_output, namespace):
     """
     Show ACL rule configuration.
     :return:
     """
     acl_loader = ctx.obj["acl_loader"]
-    acl_loader.show_rule(table_name, rule_id)
+    if namespace:
+        acl_loader = AclLoader(namespace=namespace)
+    acl_loader.show_rule(table_name, rule_id, json_output)
 
 
 @cli.group()

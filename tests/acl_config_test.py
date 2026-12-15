@@ -83,11 +83,18 @@ class TestConfigAcl(object):
         assert result.exit_code != 0
         assert "Cannot bind empty VLAN Vlan3000" in result.output
 
+    @patch("acl_loader.cli_backend._connect_statedb")
     @patch("config.main.ConfigDBConnector")
-    def test_acl_add_table_with_namespace(self, mock_cfg_connector):
+    def test_acl_add_table_with_namespace(self, mock_cfg_connector, mock_statedb):
         mock_instance = mock.Mock()
         mock_cfg_connector.return_value = mock_instance
         mock_instance.connect.return_value = None
+        # Empty get_entry/get_table: an unconfigured Mock looks like "table exists".
+        mock_instance.get_entry.return_value = {}
+        mock_instance.get_table.return_value = {}
+
+        # orchagent reports "Active" in STATE_DB (aclorch.cpp)
+        mock_statedb.return_value.get_all.return_value = {"status": "Active"}
 
         def get_table_side_effect(name):
             if name == "PORTCHANNEL_MEMBER":
@@ -123,6 +130,31 @@ class TestConfigAcl(object):
         assert table_info["ports"] == ["Ethernet0"]
         assert table_info["stage"] == "ingress"
         assert table_info["type"] == "L3"
+
+    @patch("acl_loader.cli_backend._connect_statedb")
+    @patch("config.main.ConfigDBConnector")
+    def test_acl_add_ctrlplane_table_with_ports_warns(self, mock_cfg_connector, mock_statedb):
+        # Mistaken -p must warn, without port validation or a DB write.
+        mock_instance = mock.Mock()
+        mock_cfg_connector.return_value = mock_instance
+        mock_instance.connect.return_value = None
+        mock_instance.get_entry.return_value = {}
+        mock_instance.get_table.return_value = {}
+
+        runner = CliRunner()
+        cmd = config.config.commands["acl"].commands["add"].commands["table"]
+        result = runner.invoke(
+            cmd,
+            ["TEST_CP", "CTRLPLANE", "-p", "Ethernet0", "--services", "SSH"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "ports are ignored" in result.output
+
+        mock_instance.set_entry.assert_called_once()
+        table_info = mock_instance.set_entry.call_args[0][2]
+        assert table_info["type"] == "CTRLPLANE"
+        assert table_info["services"] == ["SSH"]
+        assert "ports" not in table_info
 
 #    remove it because adding check for removing acl table
 #    @patch("config.main.ConfigDBConnector")

@@ -42,6 +42,7 @@ from utilities_common import bgp_util
 import utilities_common.cli as clicommon
 from utilities_common.helper import get_port_pbh_binding, get_port_acl_binding, update_config
 from utilities_common.general import load_db_config, load_module_from_source
+from acl_loader import cli_backend as acl_cli_backend
 from .validated_config_db_connector import ValidatedConfigDBConnector
 import utilities_common.multi_asic as multi_asic_util
 from utilities_common.flock import try_lock
@@ -8824,26 +8825,124 @@ def parse_acl_table_info(table_name, table_type, description, ports, stage, name
 @click.option("-d", "--description")
 @click.option("-p", "--ports")
 @click.option("-s", "--stage", type=click.Choice(["ingress", "egress"]), default="ingress")
+@click.option("--services", help="Comma separated services for CTRLPLANE tables "
+                                 "(ANY, NTP, SNMP, SSH, REDFISH, EXTERNAL_CLIENT)")
 @click.option('-n', '--namespace', help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
+@click.option('--skip-verify', is_flag=True, help="Skip the STATE_DB verification and rollback")
 @click.pass_context
-def add_table(ctx, table_name, table_type, description, ports, stage, namespace):
+def add_table(ctx, table_name, table_type, description, ports, stage, services, namespace, skip_verify):
     """
     Add ACL table
     """
     config_db = ConfigDBConnector(namespace=namespace)
     config_db.connect()
 
-    try:
-        table_info = parse_acl_table_info(table_name, table_type, description, ports, stage, namespace)
-    except ValueError as e:
-        ctx.fail("Failed to parse ACL table config: exception={}".format(e))
+    # Validation lives in add_acl_table; here only config-specific port/VLAN
+    # parsing runs, so data plane tables hand over a port list.
+    ports_list = []
+    ignored_ports = None
+    if str(table_type).upper() != "CTRLPLANE":
+        try:
+            table_info = parse_acl_table_info(table_name, table_type, description, ports, stage, namespace)
+            ports_list = table_info["ports"]
+        except ValueError as e:
+            ctx.fail("Failed to parse ACL table config: exception={}".format(e))
+    else:
+        # Keep raw -p for the backend warning; no parsing/validation, no DB write.
+        ignored_ports = ports
 
-    config_db.set_entry("ACL_TABLE", table_name, table_info)
+    try:
+        notes = acl_cli_backend.add_acl_table(
+            config_db, namespace, table_name, table_type,
+            description if description else table_name, stage, services,
+            ports_list, ignored_ports=ignored_ports, skip_verify=skip_verify)
+    except acl_cli_backend.AclCliBackendError as e:
+        click.echo("Error: {}".format(e.message), err=True)
+        ctx.exit(e.exit_code)
+
+    for note in notes:
+        click.echo("Warning: {}".format(note), err=True)
+
+    log.log_info("'acl add table {}' succeeded".format(table_name))
+
+
+#
+# 'rule' subcommand ('config acl add rule ...')
+#
+@add.command('rule')
+@click.argument("table_name", metavar="<table_name>")
+@click.argument("rule_name", metavar="<rule_name>")
+@click.argument("priority", metavar="<priority>")
+@click.argument("action", metavar="[action]", required=False)
+@click.option("--src-ip", help="Source IP address")
+@click.option("--dst-ip", help="Destination IP address")
+@click.option("--in-ports", help="Ingress ports")
+@click.option("--ip-type", help="IP type (ip, arp)")
+@click.option("--ip-protocol", help="IP protocol number (1-143) or alias (ip_tcp, ip_udp, ip_icmp, ...)")
+@click.option("--ether-type", help="EtherType: alias (ipv4, ipv6, arp, vlan, lldp, roce), "
+                                   "ETHERTYPE_* name, 0xNNNN or decimal")
+@click.option("--tcp-flags", help="TCP flags as 0x02/0x02 or flag names (syn, ack, fin, rst, psh, urg, ece, cwr)")
+@click.option("--l4-src-port", type=int, help="L4 source port (1-65535)")
+@click.option("--l4-dst-port", type=int, help="L4 destination port (1-65535)")
+@click.option("--l4-src-port-range", help="L4 source port range N-M")
+@click.option("--l4-dst-port-range", help="L4 destination port range N-M")
+@click.option("--dscp", help="DSCP value 0-63, optionally with mask (48 or 48/0x3f)")
+@click.option("--ecn", help="ECN codepoint 0-3")
+@click.option("--bth-opcode", help="RoCEv2 BTH opcode match as uint8, optional /mask defaults to 0xff (0x11, 0x11/0xff or 17/255)")
+@click.option("--aeth-syndrome", help="RoCEv2 AETH syndrome match as uint8, optional /mask defaults to 0xff (0x1f or 0x1f/0xff)")
+@click.option("--vlan-id", type=int, help="VLAN id (1-4094)")
+@click.option("--icmp-type", type=int, help="ICMP type (0-255)")
+@click.option("--icmp-code", type=int, help="ICMP code (0-255)")
+@click.option("--redirect-target", help="Redirect target for the REDIRECT action")
+@click.option("--mirror-ingress-action", help="Mirror session name")
+@click.option('-n', '--namespace', help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
+@click.option('--skip-verify', is_flag=True, help="Skip the STATE_DB verification and rollback")
+@click.pass_context
+def add_rule(ctx, table_name, rule_name, priority, action, src_ip, dst_ip, in_ports,
+             ip_type, ip_protocol, ether_type, tcp_flags, l4_src_port, l4_dst_port,
+             l4_src_port_range, l4_dst_port_range, dscp, ecn, bth_opcode, aeth_syndrome,
+             vlan_id, icmp_type, icmp_code,
+             redirect_target, mirror_ingress_action, namespace, skip_verify):
+    """
+    Add an ACL rule to an existing ACL table.
+    """
+    match_options = {
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "in_ports": in_ports,
+        "ip_type": ip_type,
+        "ip_protocol": ip_protocol,
+        "ether_type": ether_type,
+        "tcp_flags": tcp_flags,
+        "l4_src_port": l4_src_port,
+        "l4_dst_port": l4_dst_port,
+        "l4_src_port_range": l4_src_port_range,
+        "l4_dst_port_range": l4_dst_port_range,
+        "dscp": dscp,
+        "ecn": ecn,
+        "bth_opcode": bth_opcode,
+        "aeth_syndrome": aeth_syndrome,
+        "vlan_id": vlan_id,
+        "icmp_type": icmp_type,
+        "icmp_code": icmp_code,
+        "redirect_target": redirect_target,
+        "mirror_ingress_action": mirror_ingress_action,
+    }
+
+    config_db = ConfigDBConnector(namespace=namespace)
+    config_db.connect()
+
+    log.log_info("'acl add rule {} {}' executing...".format(table_name, rule_name))
+    try:
+        acl_cli_backend.add_acl_rule(config_db, namespace, table_name, rule_name,
+                                     priority, action, match_options, skip_verify)
+    except acl_cli_backend.AclCliBackendError as e:
+        click.echo("Error: {}".format(e.message), err=True)
+        ctx.exit(e.exit_code)
 
 #
 # 'remove' subgroup ('config acl remove ...')
 #
-
 @acl.group(cls=clicommon.AbbreviationGroup)
 def remove():
     """
@@ -8854,23 +8953,51 @@ def remove():
 #
 # 'table' subcommand ('config acl remove table ...')
 #
-
-
 @remove.command('table')
 @click.argument("table_name", metavar="<table_name>")
 @click.option('-n', '--namespace', help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
-def remove_table(table_name, namespace):
+@click.option('--skip-verify', is_flag=True, help="Skip the STATE_DB verification and rollback")
+@click.pass_context
+def remove_table(ctx, table_name, namespace, skip_verify):
     """
-    Remove ACL table
+    Remove ACL table and all of its rules
     """
     config_db = ConfigDBConnector(namespace=namespace)
     config_db.connect()
-    acl_rule_keys = config_db.get_keys('ACL_RULE')
-    if acl_rule_keys:
-        for key in acl_rule_keys:
-            if table_name == key[0]:
-                config_db.set_entry("ACL_RULE", key, None)
-    config_db.set_entry("ACL_TABLE", table_name, None)
+
+    log.log_info("'acl remove table {}' executing...".format(table_name))
+    try:
+        acl_cli_backend.remove_acl_table(
+            config_db, namespace, table_name, skip_verify)
+    except acl_cli_backend.AclCliBackendError as e:
+        click.echo("Error: {}".format(e.message), err=True)
+        ctx.exit(e.exit_code)
+
+
+#
+# 'rule' subcommand ('config acl remove rule ...')
+#
+@remove.command('rule')
+@click.argument("table_name", metavar="<table_name>")
+@click.argument("rule_name", metavar="[rule_name]", required=False)
+@click.option('-n', '--namespace', help='Namespace name', type=click.Choice(multi_asic.get_namespace_list()))
+@click.option('--skip-verify', is_flag=True, help="Skip the STATE_DB verification and rollback")
+@click.pass_context
+def remove_rule(ctx, table_name, rule_name, namespace, skip_verify):
+    """
+    Remove an ACL rule.  When RULE_NAME is omitted, all rules of the table
+    are removed.
+    """
+    config_db = ConfigDBConnector(namespace=namespace)
+    config_db.connect()
+
+    log.log_info("'acl remove rule {} {}' executing...".format(table_name, rule_name or "<all>"))
+    try:
+        acl_cli_backend.remove_acl_rules(config_db, namespace, table_name,
+                                         rule_name, skip_verify)
+    except acl_cli_backend.AclCliBackendError as e:
+        click.echo("Error: {}".format(e.message), err=True)
+        ctx.exit(e.exit_code)
 
 
 #
