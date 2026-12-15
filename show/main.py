@@ -2993,7 +2993,11 @@ def serial_console(db):
     data.append(serial_console_table.get('sysrq_capabilities', 'disabled <default>'))
 
     configuration = [data]
-    click.echo(tabulate(configuration, headers=hdrs, tablefmt='simple', missingval=''))
+    # colalign: keep left alignment for numeric values so the table does not
+    # flip between left (defaults shown as '<default>' strings) and right
+    # (plain numbers) alignment depending on the configured state
+    click.echo(tabulate(configuration, headers=hdrs, tablefmt='simple',
+                        missingval='', colalign=('left', 'left')))
 
 
 #
@@ -3004,16 +3008,29 @@ def serial_console(db):
 def ssh(db):
     """Show ssh configuration"""
 
-    serial_console_table = db.cfgdb.get_entry('SSH_SERVER', 'POLICIES')
+    ssh_server_table = db.cfgdb.get_entry('SSH_SERVER', 'POLICIES')
 
     hdrs = ['inactivity-timeout', 'max-sessions']
     data = []
 
-    data.append(serial_console_table.get('inactivity_timeout', '900 <default>'))
-    data.append(serial_console_table.get('max_session', '0 <default>'))
+    # inactivity_timeout is stored in CONFIG_DB in minutes, matching the
+    # unit taken by `config ssh inactivity-timeout`. Default 5 min per
+    # sonic-ssh-server.yang, matching the ClientAliveInterval 300 (5 min)
+    # shipped in /etc/ssh/sshd_config by build_debian.sh.
+    # A field explicitly set back to its default behaves the same as an
+    # unset field, so both are shown with the '<default>' marker.
+    inactivity_timeout = str(ssh_server_table.get('inactivity_timeout', '5'))
+    data.append('5 <default>' if inactivity_timeout == '5' else inactivity_timeout)
+
+    max_sessions = str(ssh_server_table.get('max_sessions', '0'))
+    data.append('0 <default>' if max_sessions == '0' else max_sessions)
 
     configuration = [data]
-    click.echo(tabulate(configuration, headers=hdrs, tablefmt='simple', missingval=''))
+    # colalign: keep left alignment for numeric values so the table does not
+    # flip between left (defaults shown as '<default>' strings) and right
+    # (plain numbers) alignment depending on the configured state
+    click.echo(tabulate(configuration, headers=hdrs, tablefmt='simple',
+                        missingval='', colalign=('left', 'left')))
 
 
 #
