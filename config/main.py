@@ -5558,7 +5558,7 @@ def shutdown(ctx, interface_name):
 @interface.group(cls=clicommon.AbbreviationGroup)
 @click.pass_context
 def sys_mac(ctx):
-    pass
+    """Add or remove system mac on a portchannel"""
 
 
 @sys_mac.command('add')
