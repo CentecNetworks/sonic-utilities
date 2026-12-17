@@ -95,7 +95,9 @@ class TestNormalizeEtherType(object):
     def test_aliases(self):
         assert normalize_ether_type("ipv4") == "0x0800"
         assert normalize_ether_type("ip") == "0x0800"
-        assert normalize_ether_type("ipv6") == "0x86dd"
+        # The ipv6 alias is removed; use 0x86dd or ETHERTYPE_IPV6 instead.
+        with pytest.raises(AclCliBackendError):
+            normalize_ether_type("ipv6")
         assert normalize_ether_type("ARP") == "0x0806"
         assert normalize_ether_type("vlan") == "0x8100"
         assert normalize_ether_type("lldp") == "0x88cc"
@@ -146,10 +148,10 @@ class TestNormalizeIpProtocol(object):
 
 class TestNormalizeIpType(object):
     def test_values(self):
-        assert normalize_ip_type("ipv4") == "IPV4"
-        assert normalize_ip_type("ANY") == "ANY"
-        assert normalize_ip_type("non_ip") == "NON_IP"
-        assert normalize_ip_type("ipv6any") == "IPV6ANY"
+        # Whitelist: ipv4any/arp only.
+        assert normalize_ip_type("ipv4any") == "IPV4ANY"
+        assert normalize_ip_type("ARP") == "ARP"
+        assert normalize_ip_type("Ipv4Any") == "IPV4ANY"
 
     def test_invalid(self):
         with pytest.raises(AclCliBackendError):
@@ -333,13 +335,15 @@ class TestValidateRule(object):
     def test_l3_accepts_in_ports(self):
         # IN_PORTS is valid on L3 too (aclorch.cpp:4048 L3 default match set).
         fields = validate_rule(
-            "L3", self.L3, "DROP", {"in_ports": "Ethernet0,Ethernet4"})
+            "L3", self.L3, "DROP",
+            {"ip_type": "ipv4any", "in_ports": "Ethernet0,Ethernet4"})
         assert fields["IN_PORTS"] == "Ethernet0,Ethernet4"
 
     def test_in_ports_list_normalized(self):
         fields = validate_rule(
             "MIRROR", {"type": "MIRROR", "stage": "ingress"}, "MIRROR",
-            {"mirror_ingress_action": "s1", "in_ports": ["Ethernet0", "Ethernet4"]})
+            {"mirror_ingress_action": "s1", "ip_type": "ipv4any",
+             "in_ports": ["Ethernet0", "Ethernet4"]})
         assert fields["IN_PORTS"] == "Ethernet0,Ethernet4"
 
     def test_action_whitelist(self):
@@ -372,11 +376,35 @@ class TestValidateRule(object):
         mirror_table = {"type": "MIRROR", "stage": "ingress"}
         fields = validate_rule(
             "MIRROR", mirror_table, "MIRROR",
-            {"mirror_ingress_action": "s1", "dscp": "48", "vlan_id": "100",
+            {"mirror_ingress_action": "s1", "ip_protocol": "17",
+             "ip_type": "ipv4any", "dscp": "48", "vlan_id": "100",
              "l4_dst_port_range": "1000-2000"})
         assert fields["DSCP"] == "48"
         assert fields["VLAN_ID"] == "100"
         assert fields["L4_DST_PORT_RANGE"] == "1000-2000"
+
+    def test_l4_port_range_without_classifier_rejected(self):
+        # L4 ranges read the L4 header: no protocol, no IPv4 pin -> error.
+        for table_type, table, action, options in (
+                ("L3", self.L3, "DROP", {"l4_dst_port_range": "1000-2000"}),
+                ("MIRROR", {"type": "MIRROR", "stage": "ingress"}, "MIRROR",
+                 {"mirror_ingress_action": "s1",
+                  "l4_src_port_range": "1000-2000"})):
+            with pytest.raises(AclCliBackendError) as exc:
+                validate_rule(table_type, table, action, options)
+            assert "--ip-protocol 6 (tcp) or 17 (udp)" in str(exc.value)
+            assert "--ip-type ipv4any" in str(exc.value)
+            assert "--ether-type 0x0800" in str(exc.value)
+
+    def test_l4_port_range_with_protocol_or_ipv4_pin_ok(self):
+        # Protocol, or the IPv4 pin (ip-type ipv4any / ether-type 0x0800),
+        # satisfies the requirement.
+        for options in ({"ip_protocol": "6", "l4_dst_port_range": "1000-2000"},
+                        {"ip_type": "ipv4any",
+                         "l4_dst_port_range": "1000-2000"},
+                        {"ether_type": "0x0800",
+                         "l4_dst_port_range": "1000-2000"}):
+            validate_rule("L3", self.L3, "DROP", options)
 
     def test_l3_supports_l4_port_ranges(self):
         # L3 tables get ACL_RANGE_TYPE via stageMandatoryMatchFields
@@ -392,7 +420,7 @@ class TestValidateRule(object):
     def test_l3_supports_dscp_ecn_roce(self):
         fields = validate_rule(
             "L3", self.L3, "DROP",
-            {"ip_protocol": "udp", "dscp": "48", "ecn": "2",
+            {"ip_protocol": "udp", "ip_type": "ipv4any", "dscp": "48", "ecn": "2",
              "bth_opcode": "0x11/0xff", "aeth_syndrome": "31/255",
              "l4_dst_port": "4791"})
         assert fields["DSCP"] == "48"
@@ -411,9 +439,7 @@ class TestValidateRule(object):
         assert fields["AETH_SYNDROME"] == "0x1f/0xff"
 
     def test_roce_requires_l4_dst_port(self):
-        # RoCEv2 BTH follows the UDP header (dst port 4791): the match is
-        # meaningless without an L4 destination port (user decision
-        # 2026-12-15).
+        # RoCEv2 BTH rides UDP dst port 4791: L4 dst port required.
         for options in ({"bth_opcode": "0x11/0xff"}, {"aeth_syndrome": "31"},
                         {"bth_opcode": "0x11/0xff", "aeth_syndrome": "31"}):
             with pytest.raises(AclCliBackendError):
@@ -421,6 +447,84 @@ class TestValidateRule(object):
             with pytest.raises(AclCliBackendError):
                 validate_rule("MIRROR", {"type": "MIRROR", "stage": "ingress"},
                               "MIRROR", dict(options, mirror_ingress_action="s1"))
+
+    def test_dscp_without_classifier_rejected(self):
+        # DSCP alone: hard error (user decision 2026-12-16).
+        with pytest.raises(AclCliBackendError) as exc:
+            validate_rule("L3", self.L3, "DROP", {"dscp": "46"})
+        assert "--src-ip or --dst-ip" in str(exc.value)
+
+    def test_dscp_classifier_variants_ok(self):
+        # Any of ether-type / ip-type / ip-protocol / src-ip / dst-ip
+        # satisfies the DSCP companion requirement.
+        for options in ({"dscp": "46", "ether_type": "0x0800"},
+                        {"dscp": "46", "ether_type": "ipv4"},
+                        {"dscp": "46", "ip_type": "arp"},
+                        {"dscp": "46", "ip_protocol": "6"},
+                        {"dscp": "46", "src_ip": "10.0.0.1/32"},
+                        {"dscp": "46", "dst_ip": "10.0.0.2/32"}):
+            fields = validate_rule("L3", self.L3, "DROP", options)
+            assert fields["DSCP"] == "46"
+        # v6 addresses: MIRROR only (L3 is IPv4-only).
+        fields = validate_rule(
+            "MIRROR", {"type": "MIRROR", "stage": "ingress"}, "MIRROR",
+            {"mirror_ingress_action": "s1", "dscp": "46",
+             "src_ip": "2001:db8::1/128"})
+        assert fields["DSCP"] == "46"
+
+    def test_vlan_requires_classifier(self):
+        # --vlan-id needs one of ether-type / ip-type / ip-protocol /
+        # src-ip / dst-ip (any value), hard error without any
+        # (user decision 2026-12-16).
+        with pytest.raises(AclCliBackendError) as exc:
+            validate_rule("L3", self.L3, "DROP", {"vlan_id": "100"})
+        assert "--src-ip or --dst-ip" in str(exc.value)
+        for options in ({"vlan_id": "100", "ether_type": "0x8100"},
+                        {"vlan_id": "100", "ether_type": "vlan"},
+                        {"vlan_id": "100", "ip_type": "ipv4any"},
+                        {"vlan_id": "100", "ip_protocol": "6"},
+                        {"vlan_id": "100", "src_ip": "10.0.0.1/32"},
+                        {"vlan_id": "100", "dst_ip": "10.0.0.2/32"}):
+            fields = validate_rule("L3", self.L3, "DROP", options)
+            assert fields["VLAN_ID"] == "100"
+
+    def test_ecn_requires_classifier(self):
+        # ECN reads the IPv4 ToS byte: same companion rule as DSCP
+        # (user decision 2026-12-16).
+        with pytest.raises(AclCliBackendError) as exc:
+            validate_rule("L3", self.L3, "DROP", {"ecn": "2"})
+        assert "--src-ip or --dst-ip" in str(exc.value)
+        for options in ({"ecn": "2", "ether_type": "0x0800"},
+                        {"ecn": "2", "ip_type": "ipv4any"},
+                        {"ecn": "2", "ip_protocol": "6"},
+                        {"ecn": "2", "src_ip": "10.0.0.1/32"},
+                        {"ecn": "2", "dst_ip": "10.0.0.2/32"}):
+            fields = validate_rule("L3", self.L3, "DROP", options)
+            assert fields["ECN"] == "2"
+
+    def test_in_ports_requires_classifier(self):
+        # Data-plane --in-ports also needs a frame/protocol classifier;
+        # CTRLPLANE keeps IN_PORTS-only rules (caclmgrd subset).
+        with pytest.raises(AclCliBackendError) as exc:
+            validate_rule("L3", self.L3, "DROP",
+                          {"in_ports": "Ethernet0,Ethernet4"})
+        assert "--src-ip or --dst-ip" in str(exc.value)
+        for options in ({"in_ports": "Ethernet0,Ethernet4",
+                         "ether_type": "0x0800"},
+                        {"in_ports": "Ethernet0,Ethernet4",
+                         "ip_type": "ipv4any"},
+                        {"in_ports": "Ethernet0,Ethernet4",
+                         "ip_protocol": "6"},
+                        {"in_ports": "Ethernet0,Ethernet4",
+                         "src_ip": "10.0.0.1/32"},
+                        {"in_ports": "Ethernet0,Ethernet4",
+                         "dst_ip": "10.0.0.2/32"}):
+            fields = validate_rule("L3", self.L3, "DROP", options)
+            assert fields["IN_PORTS"] == "Ethernet0,Ethernet4"
+        ctrl_fields = validate_rule(
+            "CTRLPLANE", {"type": "CTRLPLANE", "services": ["SNMP"]},
+            "ACCEPT", {"in_ports": "eth0"})
+        assert ctrl_fields["IN_PORTS"] == "eth0"
 
     def test_ecn_validation(self):
         assert normalize_ecn("0") == "0"
@@ -430,10 +534,8 @@ class TestValidateRule(object):
                 normalize_ecn(bad)
 
     def test_roce_fields_validation(self):
-        # YANG pattern (sonic-acl.yang.j2:402) is 0xNN/0xNN only: decimal
-        # input is canonicalized, a bare value defaults to mask 0xff
-        # (user decision 2026-12-15; orchagent expects <data>/<mask>,
-        # aclorch.cpp:1296), 0-255 enforced.
+        # Bare value defaults to mask 0xff; decimal/0X canonicalized
+        # (YANG pattern 0xNN/0xNN).
         assert normalize_bth_opcode("0x11/0xff") == "0x11/0xff"
         assert normalize_bth_opcode("17/255") == "0x11/0xff"
         assert normalize_bth_opcode("0X9/0Xff") == "0x09/0xff"
@@ -455,9 +557,20 @@ class TestValidateRule(object):
             with pytest.raises(AclCliBackendError):
                 validate_rule("CTRLPLANE", cp, "ACCEPT", {option: "1"})
 
-    def test_l4_requires_protocol(self):
-        with pytest.raises(AclCliBackendError):
+    def test_l4_without_classifier_rejected(self):
+        # Exact ports: no protocol and no IPv4 pin -> hard error;
+        # ip-type ipv4any / ether-type 0x0800 / a v4 address satisfy it.
+        with pytest.raises(AclCliBackendError) as exc:
             validate_rule("L3", self.L3, "DROP", {"l4_dst_port": "22"})
+        assert "--ip-protocol 6 (tcp) or 17 (udp)" in str(exc.value)
+        assert "--ip-type ipv4any" in str(exc.value)
+        for options in ({"l4_src_port": "22", "ip_type": "ipv4any"},
+                        {"l4_dst_port": "22", "ether_type": "0x0800"},
+                        {"l4_dst_port": "22", "src_ip": "10.0.0.1/32"},
+                        {"l4_src_port": "22", "dst_ip": "10.0.0.2/32"},
+                        {"l4_src_port_range": "1000-2000",
+                         "src_ip": "10.0.0.1/32"}):
+            validate_rule("L3", self.L3, "DROP", options)
 
     def test_l4_protocol_mismatch(self):
         # ICMP (1) is not a transport protocol for L4 port matches.
@@ -535,6 +648,16 @@ class TestValidateRule(object):
 # ---------------------------------------------------------------------------
 # Control plane lockout analysis
 # ---------------------------------------------------------------------------
+
+class TestPriorityValue(object):
+    def test_range_0_65535(self):
+        # CLI range 0-65535, separate from the legacy full-mode default.
+        assert cli_backend._priority_value("0") == 0
+        assert cli_backend._priority_value("65535") == 65535
+        for bad in ("-1", "65536", "abc", ""):
+            with pytest.raises(AclCliBackendError):
+                cli_backend._priority_value(bad)
+
 
 class TestCtrlplaneEffective(object):
     def test_no_rules_denies(self):
@@ -755,8 +878,7 @@ class TestLockoutServiceFiltering(object):
                 check_lockout(configdb, "SSH_PROTECT", final)
 
     def test_other_service_accept_does_not_mask_lockout(self, two_services):
-        # The SSH ACCEPT (higher priority) must be excluded when evaluating
-        # an SNMP table change, so the SNMP DROP-all still requires a confirm
+        # SSH ACCEPT is excluded for an SNMP change: DROP-all still confirms.
         configdb = two_services
         configdb.set_entry("ACL_RULE", "SSH_PROTECT|ALLOW",
                            {"PRIORITY": "9000", "PACKET_ACTION": "ACCEPT",
@@ -769,11 +891,8 @@ class TestLockoutServiceFiltering(object):
 
     def test_multi_service_list_table_merges_shared_service(
             self, configdb, monkeypatch):
-        # Regression (review finding): services are stored as a LIST (the
-        # form add_acl_table writes); a table sharing one service with the
-        # changed table must still contribute its ACCEPT rule.  With the
-        # old str().split(",") parser both sides degenerated ("['SSH']")
-        # and never intersected, so the merged ACCEPT was wrongly skipped.
+        # Regression: services parse as a list; shared service merges its
+        # ACCEPT rule (old str().split(",") never intersected).
         configdb.set_entry("ACL_TABLE", "MGMT_MULTI", {
             "type": "CTRLPLANE", "services": ["SSH", "SNMP"],
             "stage": "ingress", "policy_desc": "multi"})
@@ -785,10 +904,8 @@ class TestLockoutServiceFiltering(object):
                             "SRC_IP": "10.1.1.0/24"})
         monkeypatch.setattr(cli_backend, "get_mgmt_session_ip",
                             lambda: "10.1.1.5")
-        # The changed table's own final rules deny everything; the shared-
-        # service SSH_PROTECT ACCEPT (higher priority number evaluates
-        # first, caclmgrd.py:933 order) keeps the session reachable, so no
-        # confirmation may be requested.
+        # Own final rules deny all; the shared-service ACCEPT (higher
+        # priority evaluates first) keeps the session reachable.
         final = {"MGMT_MULTI|DENY": {
             "PRIORITY": "900", "PACKET_ACTION": "DROP", "SRC_IP": "0.0.0.0/0"}}
         try:
@@ -977,7 +1094,8 @@ class TestAddRule(object):
         # YANG 0xNN/0xNN form.
         add_acl_rule(
             configdb, None, "DATAACL", "CLI_RULE_ROCE", "5010", "DROP",
-            {"src_ip": "10.9.9.9", "ip_protocol": "udp", "dscp": "46", "ecn": "2",
+            {"src_ip": "10.9.9.9", "ip_protocol": "udp", "ip_type": "ipv4any",
+             "dscp": "46", "ecn": "2",
              "bth_opcode": "17/255", "aeth_syndrome": "0x1f/0xff",
              "l4_dst_port": "4791"},
             skip_verify=True)
@@ -1207,6 +1325,20 @@ class TestIpVersionMapping(object):
             {"ip_protocol": "1", "icmp_type": "8", "icmp_code": "0"})
         assert fields["ICMP_TYPE"] == "8"
         assert fields["ICMP_CODE"] == "0"
+
+    def test_icmp_without_protocol_allowed(self):
+        # No --ip-protocol forced (user decision 2026-12-16); v4 fields stay
+        # as-is, a v6 address still maps to ICMPV6_*.
+        fields = validate_rule(
+            "L3", {"type": "L3"}, "DROP", {"icmp_type": "8", "icmp_code": "0"})
+        assert fields["ICMP_TYPE"] == "8"
+        assert fields["ICMP_CODE"] == "0"
+        assert "IP_PROTOCOL" not in fields
+        fields = validate_rule(
+            "MIRROR", self.MIRROR, "MIRROR",
+            {"mirror_ingress_action": "s1", "src_ip": "2001:db8::1/128",
+             "icmp_type": "128"})
+        assert fields["ICMPV6_TYPE"] == "128"
 
     def test_l3_rejects_ipv6(self):
         for options in ({"src_ip": "2001:db8::1/128"},

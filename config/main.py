@@ -8919,9 +8919,9 @@ def add_table(ctx, table_name, table_type, description, ports, stage, services, 
 @click.option("--src-ip", help="Source IP address")
 @click.option("--dst-ip", help="Destination IP address")
 @click.option("--in-ports", help="Ingress ports")
-@click.option("--ip-type", help="IP type (ip, arp)")
+@click.option("--ip-type", help="IP type (ipv4any, arp)")
 @click.option("--ip-protocol", help="IP protocol number (1-143) or alias (ip_tcp, ip_udp, ip_icmp, ...)")
-@click.option("--ether-type", help="EtherType: alias (ipv4, ipv6, arp, vlan, lldp, roce), "
+@click.option("--ether-type", help="EtherType: alias (ipv4, arp, vlan, lldp, roce), "
                                    "ETHERTYPE_* name, 0xNNNN or decimal")
 @click.option("--tcp-flags", help="TCP flags as 0x02/0x02 or flag names (syn, ack, fin, rst, psh, urg, ece, cwr)")
 @click.option("--l4-src-port", type=int, help="L4 source port (1-65535)")

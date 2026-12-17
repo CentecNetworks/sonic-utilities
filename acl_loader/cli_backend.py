@@ -59,7 +59,7 @@ CTRLPLANE_EXTERNAL_MATCH_OPTIONS = ("l4_dst_port", "l4_dst_port_range")
 
 # Match option -> allowed data plane table types.
 # src_ip/dst_ip map to SRC_IP or SRC_IPV6 by address family; all listed
-# options are in the L3/MIRROR default match sets (aclorch.cpp:4048-4052/:4207-4211).
+# options are in the L3/MIRROR default match sets.
 MATCH_OPTION_MATRIX = {
     "src_ip": ("L3", "MIRROR"),
     "dst_ip": ("L3", "MIRROR"),
@@ -101,6 +101,14 @@ OPTION_TO_FIELD = {
     "icmp_code": "ICMP_CODE",
 }
 
+# Match options checked in order (first configured option is reported).
+ROCE_MATCH_OPTIONS = ("bth_opcode", "aeth_syndrome")
+ROCE_FIELDS = tuple(OPTION_TO_FIELD[o] for o in ROCE_MATCH_OPTIONS)
+
+CLASSIFIER_MATCH_OPTIONS = ("dscp", "ecn", "vlan_id", "in_ports")
+CLASSIFIER_FIELDS = ("ETHER_TYPE", "IP_TYPE", "IP_PROTOCOL",
+                     "SRC_IP", "DST_IP", "SRC_IPV6", "DST_IPV6")
+
 # Action whitelist per table type (orchagent aclPacketActionLookup only
 # accepts DROP/FORWARD/COPY for data plane tables; ACCEPT is CTRLPLANE only)
 ACTION_WHITELIST = {
@@ -109,24 +117,16 @@ ACTION_WHITELIST = {
     "MIRROR": ("MIRROR",),
 }
 
-# IP_TYPE whitelist: orchagent spellings (aclorch.h IP_TYPE_*) that are also
+# IP_TYPE whitelist: orchagent spellings that are also
 # valid YANG enums, so entries pass both orchagent and GCU/YANG validation.
 IP_TYPE_VALUES = {
-    "any": "ANY",
-    "ip": "IP",
-    "non_ip": "NON_IP",
-    "ipv4": "IPV4",
-    "ipv6": "IPV6",
     "ipv4any": "IPV4ANY",
-    "ipv6any": "IPV6ANY",
     "arp": "ARP",
 }
 
 # IP_TYPE canonical values that pin the rule to an IP version
 IP_TYPE_VERSION = {
-    "IPV4": "v4",
     "IPV4ANY": "v4",
-    "IPV6": "v6",
     "IPV6ANY": "v6",
 }
 
@@ -178,7 +178,7 @@ class AclCliBackendError(Exception):
 def normalize_ether_type(value):
     """
     Normalize --ether-type to lowercase 4-digit hex ("0x0800").  Accepts
-    aliases (ipv4/ip, ipv6, arp, vlan, lldp, mpls, roce), ETHERTYPE_* names,
+    aliases (ipv4/ip, arp, vlan, lldp, mpls, roce), ETHERTYPE_* names,
     hex and decimal; values below 1536 are rejected.
     """
     text = str(value).strip()
@@ -187,7 +187,6 @@ def normalize_ether_type(value):
     alias = {
         "ip": "ETHERTYPE_IPV4",
         "ipv4": "ETHERTYPE_IPV4",
-        "ipv6": "ETHERTYPE_IPV6",
         "arp": "ETHERTYPE_ARP",
         "vlan": "ETHERTYPE_VLAN",
         "lldp": "ETHERTYPE_LLDP",
@@ -324,8 +323,7 @@ def normalize_dscp(value):
 def normalize_ecn(value):
     """
     Normalize --ecn: a single ECN codepoint 0-3 (RFC 3168).  orchagent stores
-    the value with a fixed 0x03 mask (aclorch.cpp:1185-1189), so no mask is
-    accepted.
+    the value with a fixed 0x03 mask, so no mask is accepted.
     """
     text = str(value).strip()
     try:
@@ -342,8 +340,7 @@ def normalize_slash_u8(value, option_name):
     """
     Normalize a "<data>/<mask>" uint8 pair (BTH_OPCODE / AETH_SYNDROME) to
     "0xNN/0xNN", the only form the YANG pattern accepts (sonic-acl.yang.j2:402/:409).
-    A bare value defaults to mask 0xff; orchagent requires "<data>/<mask>"
-    (aclorch.cpp:1296/:1311, user decision 2026-12-15).
+    A bare value defaults to mask 0xff; orchagent requires "<data>/<mask>".
     """
     text = str(value).strip()
     parts = text.split("/")
@@ -486,7 +483,7 @@ def _normalize_ip_network(value, option_name):
         network = ipaddress.ip_network(text, strict=False)
     except ValueError:
         raise AclCliBackendError(
-            "invalid --{} value '{}': expected an IPv4/IPv6 address or CIDR".format(option_name, text))
+            "invalid --{} value '{}': expected an IP address or CIDR".format(option_name, text))
     return ("IP" if network.version == 4 else "IPV6"), text
 
 
@@ -603,9 +600,30 @@ def validate_table(table_type, stage, services, ports):
     return table_type, (services_list or None), notes
 
 
+def _rule_has_v4_address(fields):
+    """Whether a mapped rule contains IPv4 address fields."""
+    return any(field in fields for field in ("SRC_IP", "DST_IP"))
+
+
 def _rule_has_v6_address(fields):
     """Whether a mapped rule contains IPv6 address fields."""
     return any(field in fields for field in ("SRC_IPV6", "DST_IPV6"))
+
+
+def _rule_pins_ipv4(fields):
+    """Whether the rule pins IPv4 (ip-type, ether-type 0x0800 or a v4 address)."""
+    if IP_TYPE_VERSION.get(str(fields.get("IP_TYPE", "")).upper()) == "v4":
+        return True
+    if _rule_has_v4_address(fields):
+        return True
+    ether_type = fields.get("ETHER_TYPE")
+    if ether_type:
+        try:
+            if int(ether_type, 16) == 0x0800:
+                return True
+        except ValueError:
+            pass
+    return False
 
 
 def validate_rule(table_type, table_entry, action, match_options):
@@ -711,15 +729,24 @@ def validate_rule(table_type, table_entry, action, match_options):
             else:
                 fields[OPTION_TO_FIELD[option]] = normalize_port(value)
 
-        # RoCEv2 BTH rides UDP dst port 4791; require --l4-dst-port
-        # (user decision 2026-12-15).
-        if ("BTH_OPCODE" in fields or "AETH_SYNDROME" in fields) \
+        # BTH/AETH need a RoCEv2 classifier (UDP dst port 4791).
+        if not fields.keys().isdisjoint(ROCE_FIELDS) \
                 and match_options.get("l4_dst_port") is None:
-            raise AclCliBackendError(
-                "--bth-opcode/--aeth-syndrome require --l4-dst-port "
-                "(RoCEv2 traffic rides UDP dst port 4791)")
+            for option in ROCE_MATCH_OPTIONS:
+                if OPTION_TO_FIELD[option] in fields:
+                    raise AclCliBackendError(
+                        "--{} requires --l4-dst-port "
+                        "(RoCEv2 traffic rides UDP dst port 4791)".format(option))
 
-    # L3 tables are IPv4 only (aclorch.cpp:4034-4048).
+        # DSCP/ECN/VLAN_ID/IN_PORTS need a frame/protocol classifier.
+        if fields.keys().isdisjoint(CLASSIFIER_FIELDS):
+            for option in CLASSIFIER_MATCH_OPTIONS:
+                if OPTION_TO_FIELD[option] in fields:
+                    raise AclCliBackendError(
+                        "--{} requires --ether-type or --ip-type or "
+                        "--ip-protocol or --src-ip or --dst-ip".format(option))
+
+    # L3 tables are IPv4 only.
     if table_type == "L3":
         offending = [field for field in fields if field.endswith("IPV6")]
         if "IP_TYPE" in fields and IP_TYPE_VERSION.get(fields["IP_TYPE"].upper()) == "v6":
@@ -742,16 +769,23 @@ def validate_rule(table_type, table_entry, action, match_options):
     # exact L4 ports require tcp/udp.
     protocol = fields.get("IP_PROTOCOL")
     has_l4_exact = "L4_SRC_PORT" in fields or "L4_DST_PORT" in fields
-    if table_type != "CTRLPLANE" and has_l4_exact and protocol not in ("6", "17"):
+    has_l4_range = ("L4_SRC_PORT_RANGE" in fields
+                    or "L4_DST_PORT_RANGE" in fields)
+    if table_type != "CTRLPLANE" and has_l4_exact \
+            and protocol is not None and protocol not in ("6", "17"):
+        # An explicit protocol must be a transport one for L4 ports.
         raise AclCliBackendError(
             "L4 port matches require --ip-protocol 6 (tcp) or 17 (udp)")
+    # L4 port matches read the L4 header: require protocol or IPv4 pin.
+    if table_type != "CTRLPLANE" and (has_l4_exact or has_l4_range) \
+            and protocol is None and not _rule_pins_ipv4(fields):
+        raise AclCliBackendError(
+            "L4 port matches require --ip-protocol 6 (tcp) or 17 (udp), "
+            "--ip-type ipv4any, or --ether-type 0x0800 (ip)")
     if "TCP_FLAGS" in fields and protocol is not None and protocol != "6":
         raise AclCliBackendError("--tcp-flags requires --ip-protocol 6 (tcp)")
     icmp_present = any(field in fields for field in ICMP_V4_FIELDS + ICMP_V6_FIELDS)
     if icmp_present and protocol is not None and protocol not in ("1", "58"):
-        raise AclCliBackendError(
-            "--icmp-type/--icmp-code require --ip-protocol 1 (icmp) or 58 (icmpv6)")
-    if icmp_present and protocol is None and not _rule_has_v6_address(fields):
         raise AclCliBackendError(
             "--icmp-type/--icmp-code require --ip-protocol 1 (icmp) or 58 (icmpv6)")
 
@@ -1039,7 +1073,7 @@ def _verify_data_plane(ops, namespace):
         for op in list(pending_writes):
             table, key, _ = op
             info = statedb.get_all(STATE_DB, _state_db_key(table, key)) or {}
-            # orchagent spells the status "Active"/"Inactive" (aclorch.cpp);
+            # orchagent spells the status "Active"/"Inactive";
             # compare case-insensitively so both spellings are recognized.
             status = str(info.get("status") or "").upper()
             if status == "ACTIVE":
@@ -1159,8 +1193,7 @@ def add_acl_rule(configdb, namespace, table_name, rule_name, priority, action,
                                             ", ".join(SUPPORTED_TABLE_TYPES)))
 
     if action is None or not str(action).strip():
-        # MIRROR tables imply the action (user decision 2026-12-15); other
-        # types must name it explicitly.  Session still needs to be given.
+        # MIRROR tables imply the action; other types must name it explicitly.
         if table_type == "MIRROR":
             action = "MIRROR"
         else:
