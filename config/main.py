@@ -458,6 +458,43 @@ def get_interface_ipaddresses(config_db, interface_name):
 
     return ipaddresses
 
+def get_overlapping_interface_ip(config_db, interface_name, table_name, ip_address):
+    """Get an IP already configured on another router interface whose subnet
+    overlaps the subnet of ip_address, in the same VRF/VNET.
+
+    Returns the conflicting (interface_name, ip_prefix) tuple, or None.
+    """
+    def _routing_domain(table_data, intf):
+        entry = table_data.get(intf) if table_data else None
+        if not entry:
+            return None
+        return entry.get('vrf_name') or entry.get('vnet_name')
+
+    new_network = ip_address.network
+    target_domain = _routing_domain(config_db.get_table(table_name), interface_name)
+    for other_table in ('INTERFACE', 'PORTCHANNEL_INTERFACE', 'VLAN_INTERFACE',
+                        'LOOPBACK_INTERFACE', 'VLAN_SUB_INTERFACE'):
+        table_data = config_db.get_table(other_table)
+        if not table_data:
+            continue
+        for key in table_data:
+            if not isinstance(key, tuple) or len(key) != 2:
+                continue
+            other_intf, other_prefix = key
+            if other_table == table_name and other_intf == interface_name:
+                continue
+            try:
+                other_network = ipaddress.ip_interface(other_prefix).network
+            except ValueError:
+                continue
+            if other_network.version != new_network.version:
+                continue
+            if _routing_domain(table_data, other_intf) != target_domain:
+                continue
+            if new_network.overlaps(other_network):
+                return other_intf, other_prefix
+    return None
+
 def is_valid_subintf_vlan_id(interface_name):
     """Check that the VLAN ID encoded in a subinterface name is in 1-4094.
 
@@ -6434,6 +6471,11 @@ def add_interface_ip(ctx, interface_name, ip_addr, gw, secondary):
                               exclude_names=[interface_name]):
             ctx.fail("Vlan {} encap already configured on other subinterface on {}"
                      .format(subintf_vlan_id, base_interface_name))
+
+    conflict = get_overlapping_interface_ip(config_db, interface_name, table_name, ip_address)
+    if conflict:
+        ctx.fail("IP address {} cannot be configured on interface {} overlaps with {} of interface {}"
+                 .format(ip_address, interface_name, conflict[1], conflict[0]))
 
     try:
         interface_entry = config_db.get_entry(table_name, interface_name)

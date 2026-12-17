@@ -138,24 +138,24 @@ class TestConfigIP(object):
         assert result.exit_code == 0
         assert ('Eth36.10', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip add Po0001.10 32.11.10.1/24
+        # config int ip add Po0001.10 33.11.10.1/24
         # Po0001.10 already exists as a short name row; it is reused as is.
         result = runner.invoke(
                 config.config.commands["interface"].commands["ip"].commands["add"],
-                ["Po0001.10", "32.11.10.1/24"],
+                ["Po0001.10", "33.11.10.1/24"],
                 obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Po0001.10', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+        assert ('Po0001.10', '33.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip add Po0001.11 32.11.10.1/24
+        # config int ip add Po0001.11 34.11.10.1/24
         result = runner.invoke(
                 config.config.commands["interface"].commands["ip"].commands["add"],
-                ["Po0001.11", "32.11.10.1/24"],
+                ["Po0001.11", "34.11.10.1/24"],
                 obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Po0001.11', '32.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+        assert ('Po0001.11', '34.11.10.1/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip remove Ethernet64 10.10.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
@@ -191,25 +191,25 @@ class TestConfigIP(object):
             assert mock_run_command.call_count == 0
             assert ('Eth36.10', '32.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip remove Po0001.10 10.11.10.1/24
+        # config int ip remove Po0001.10 33.11.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(
                     config.config.commands["interface"].commands["ip"].commands["remove"],
-                    ["Po0001.10", "10.11.10.1/24"],
+                    ["Po0001.10", "33.11.10.1/24"],
                     obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 0
-            assert ('Po0001.10', '10.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert ('Po0001.10', '33.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
-        # config int ip remove Po0001.11 32.11.10.1/24
+        # config int ip remove Po0001.11 34.11.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Po0001.11", "32.11.10.1/24"], obj=obj)
+                                   ["Po0001.11", "34.11.10.1/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 0
-            assert ('Po0001.11', '32.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+            assert ('Po0001.11', '34.11.10.1/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
 
         # config int ip add vlan1000 10.21.20.1/24 as secondary
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
@@ -234,10 +234,10 @@ class TestConfigIP(object):
 
         # create vlan 500
         result = runner.invoke(config.config.commands["vlan"].commands["add"], ["500"], obj=db)
-        # config int ip add vlan500 10.21.20.1/24 as secondary - should fail as vlan500 is not added in table
+        # config int ip add vlan500 10.31.20.1/24 as secondary - should fail as vlan500 is not added in table
         ERR_MSG = "Error: Primary for the interface Vlan500 is not set, so skipping adding the interface"
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Vlan500", "10.21.20.1/24", "--secondary"], obj=obj)
+                               ["Vlan500", "10.31.20.1/24", "--secondary"], obj=obj)
         assert result.exit_code != 0
         assert ERR_MSG in result.output
 
@@ -273,6 +273,91 @@ class TestConfigIP(object):
         print(result.exit_code, result.output)
         assert result.exit_code != 0
         assert ERROR_MSG in result.output
+
+    def test_add_interface_ip_same_subnet_on_other_interface_rejected(self):
+        db = Db()
+        runner = CliRunner()
+        obj = {'config_db': db.cfgdb}
+
+        # config int ip add Ethernet64 10.10.10.1/24
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet64", "10.10.10.1/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code == 0
+        assert ('Ethernet64', '10.10.10.1/24') in db.cfgdb.get_table('INTERFACE')
+
+        # re-adding the same IP on the same interface is allowed
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet64", "10.10.10.1/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code == 0
+
+        # config int ip add Ethernet68 10.10.10.2/24 - same subnet on another routed port is rejected
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet68", "10.10.10.2/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "IP address 10.10.10.2/24 cannot be configured on interface Ethernet68 overlaps with 10.10.10.1/24 of interface Ethernet64" in result.output
+        assert ('Ethernet68', '10.10.10.2/24') not in db.cfgdb.get_table('INTERFACE')
+        assert 'Ethernet68' not in db.cfgdb.get_table('INTERFACE')
+
+        # config int ip add Ethernet68 10.10.10.1/24 - the identical address on another port is rejected
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet68", "10.10.10.1/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "overlaps with" in result.output
+        assert ('Ethernet68', '10.10.10.1/24') not in db.cfgdb.get_table('INTERFACE')
+
+        # config int ip add Ethernet68 10.10.10.128/25 - partially overlapping subnet is rejected
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet68", "10.10.10.128/25"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "overlaps with" in result.output
+
+        # config int ip add Ethernet0.10 10.10.10.3/24 - also rejected across subinterfaces
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet0.10", "10.10.10.3/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "overlaps with" in result.output
+        assert ('Ethernet0.10', '10.10.10.3/24') not in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+
+        # config int ip add Ethernet64 10.0.0.59/32 - conflict with a portchannel IP is rejected
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet64", "10.0.0.59/32"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "overlaps with 10.0.0.58/31 of interface PortChannel0002" in result.output
+        assert ('Ethernet64', '10.0.0.59/32') not in db.cfgdb.get_table('INTERFACE')
+
+    def test_add_interface_ip_same_subnet_in_other_vrf_allowed(self):
+        db = Db()
+        runner = CliRunner()
+        obj = {'config_db': db.cfgdb}
+
+        # config int ip add Ethernet64 10.10.10.1/24 in the default VRF
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet64", "10.10.10.1/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code == 0
+
+        # config int ip add Eth36.10 10.10.10.5/24 - Eth36.10 is bound to Vrf1, so the same subnet in a different VRF is allowed
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Eth36.10", "10.10.10.5/24"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code == 0
+        assert ('Eth36.10', '10.10.10.5/24') in db.cfgdb.get_table('VLAN_SUB_INTERFACE')
+
+    def test_add_interface_ip_same_subnet_on_other_interface_rejected_ipv6(self):
+        db = Db()
+        runner = CliRunner()
+        obj = {'config_db': db.cfgdb}
+
+        # config int ip add Ethernet72 3000::1/64
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet72", "3000::1/64"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code == 0
+        assert ('Ethernet72', '3000::1/64') in db.cfgdb.get_table('INTERFACE')
+
+        # config int ip add Ethernet76 3000::2/64 - same subnet on another routed port is rejected
+        result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"], ["Ethernet76", "3000::2/64"], obj=obj)
+        print(result.exit_code, result.output)
+        assert result.exit_code != 0
+        assert "IP address 3000::2/64 cannot be configured on interface Ethernet76 overlaps with 3000::1/64 of interface Ethernet72" in result.output
+        assert ('Ethernet76', '3000::2/64') not in db.cfgdb.get_table('INTERFACE')
 
     def test_ip_add_on_interface_which_is_member_of_portchannel(self):
         runner = CliRunner()

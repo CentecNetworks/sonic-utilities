@@ -595,26 +595,26 @@ class TestConfigVRRP(object):
         assert result.exit_code == 0
         assert ('Ethernet64', '10.10.10.1/24') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet72 10.10.10.5/24
+        # config int ip add Ethernet72 10.10.20.5/24
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet72", "10.10.10.5/24"], obj=obj)
+                               ["Ethernet72", "10.10.20.5/24"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet72', '10.10.10.5/24') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet72', '10.10.20.5/24') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet76 10.10.10.6/24
+        # config int ip add Ethernet76 10.10.30.6/24
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet76", "10.10.10.6/24"], obj=obj)
+                               ["Ethernet76", "10.10.30.6/24"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet76', '10.10.10.6/24') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet76', '10.10.30.6/24') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet80 10.10.10.7/24
+        # config int ip add Ethernet80 10.10.40.7/24
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet80", "10.10.10.7/24"], obj=obj)
+                               ["Ethernet80", "10.10.40.7/24"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet80', '10.10.10.7/24') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet80', '10.10.40.7/24') in db.cfgdb.get_table('INTERFACE')
 
         # config int vrrp ip add Ethernet64 8 10.10.10.8/24
         result = runner.invoke(config.config.commands["interface"].commands["vrrp"].commands["ip"].commands["add"],
@@ -761,32 +761,32 @@ class TestConfigVRRP(object):
         assert result.exit_code == 0
         assert ('Ethernet64', '8') not in db.cfgdb.get_table('VRRP')
 
-        # config int ip remove Ethernet80 10.10.10.7/24
+        # config int ip remove Ethernet80 10.10.40.7/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet80", "10.10.10.7/24"], obj=obj)
+                                   ["Ethernet80", "10.10.40.7/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet80', '10.10.10.7/24') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet80', '10.10.40.7/24') not in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip remove Ethernet76 10.10.10.6/24
+        # config int ip remove Ethernet76 10.10.30.6/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet76", "10.10.10.6/24"], obj=obj)
+                                   ["Ethernet76", "10.10.30.6/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet76', '10.10.10.6/24') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet76', '10.10.30.6/24') not in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip remove Ethernet72 10.10.10.5/24
+        # config int ip remove Ethernet72 10.10.20.5/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet72", "10.10.10.5/24"], obj=obj)
+                                   ["Ethernet72", "10.10.20.5/24"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet72', '10.10.10.5/24') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet72', '10.10.20.5/24') not in db.cfgdb.get_table('INTERFACE')
 
         # config int ip remove Ethernet64 10.10.10.1/24
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
@@ -809,26 +809,26 @@ class TestConfigVRRP(object):
         assert result.exit_code == 0
         assert ('Ethernet64', '100::64/64') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet72 100::5/64
+        # config int ip add Ethernet72 200::5/64
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet72", "100::5/64"], obj=obj)
+                               ["Ethernet72", "200::5/64"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet72', '100::5/64') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet72', '200::5/64') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet76 100::6/64
+        # config int ip add Ethernet76 300::6/64
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet76", "100::6/64"], obj=obj)
+                               ["Ethernet76", "300::6/64"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet76', '100::6/64') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet76', '300::6/64') in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip add Ethernet80 100::7/64
+        # config int ip add Ethernet80 400::7/64
         result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["add"],
-                               ["Ethernet80", "100::7/64"], obj=obj)
+                               ["Ethernet80", "400::7/64"], obj=obj)
         print(result.exit_code, result.output)
         assert result.exit_code == 0
-        assert ('Ethernet80', '100::7/64') in db.cfgdb.get_table('INTERFACE')
+        assert ('Ethernet80', '400::7/64') in db.cfgdb.get_table('INTERFACE')
 
         # config int vrrp6 ipv6 add Ethernet64 8 100::1/64
         result = runner.invoke(config.config.commands["interface"].commands["vrrp6"].commands["ipv6"].commands["add"],
@@ -966,32 +966,32 @@ class TestConfigVRRP(object):
         assert result.exit_code == 0
         assert ('Ethernet64', '8') not in db.cfgdb.get_table('VRRP6')
 
-        # config int ip remove Ethernet80 100::7/64
+        # config int ip remove Ethernet80 400::7/64
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet80", "100::7/64"], obj=obj)
+                                   ["Ethernet80", "400::7/64"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet80', '100::7/64') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet80', '400::7/64') not in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip remove Ethernet76 100::6/64
+        # config int ip remove Ethernet76 300::6/64
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet76", "100::6/64"], obj=obj)
+                                   ["Ethernet76", "300::6/64"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet76', '100::6/64') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet76', '300::6/64') not in db.cfgdb.get_table('INTERFACE')
 
-        # config int ip remove Ethernet72 100::5/64
+        # config int ip remove Ethernet72 200::5/64
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
             result = runner.invoke(config.config.commands["interface"].commands["ip"].commands["remove"],
-                                   ["Ethernet72", "100::5/64"], obj=obj)
+                                   ["Ethernet72", "200::5/64"], obj=obj)
             print(result.exit_code, result.output)
             assert result.exit_code == 0
             assert mock_run_command.call_count == 1
-            assert ('Ethernet72', '100::5/64') not in db.cfgdb.get_table('INTERFACE')
+            assert ('Ethernet72', '200::5/64') not in db.cfgdb.get_table('INTERFACE')
 
         # config int ip remove Ethernet64 100::64/64
         with mock.patch('utilities_common.cli.run_command') as mock_run_command:
