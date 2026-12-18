@@ -131,6 +131,11 @@ class TestNormalizeIpProtocol(object):
         assert normalize_ip_protocol("17") == "17"
         assert normalize_ip_protocol("143") == "143"
 
+    def test_hex_numeric(self):
+        assert normalize_ip_protocol("0x06") == "6"
+        assert normalize_ip_protocol("0x11") == "17"
+        assert normalize_ip_protocol("0x8f") == "143"
+
     def test_aliases(self):
         assert normalize_ip_protocol("TCP") == "6"
         assert normalize_ip_protocol("udp") == "17"
@@ -184,25 +189,43 @@ class TestNormalizeDscp(object):
         assert normalize_dscp("48") == "48"
         assert normalize_dscp("0") == "0"
         assert normalize_dscp("63") == "63"
-        assert normalize_dscp("48/63") == "48/0x3f"
+        assert normalize_dscp("48/63") == "48/63"
+        assert normalize_dscp("48/0x3f") == "48/0x3f"
+        assert normalize_dscp("0x1/0x3") == "0x1/0x3"
+        assert normalize_dscp("48/15") == "48/15"
+
+    def test_hex_values(self):
+        assert normalize_dscp("0x30") == "48"
+        assert normalize_dscp("0x0") == "0"
+        assert normalize_dscp("0x3f") == "63"
+        assert normalize_dscp("0x30/0x3f") == "0x30/0x3f"
+        assert normalize_dscp("0x30/63") == "0x30/63"
         assert normalize_dscp("48/0x3f") == "48/0x3f"
 
     def test_invalid(self):
         with pytest.raises(AclCliBackendError):
             normalize_dscp("64")
         with pytest.raises(AclCliBackendError):
+            normalize_dscp("0x40")
+        with pytest.raises(AclCliBackendError):
             normalize_dscp("48/64")
         with pytest.raises(AclCliBackendError):
+            normalize_dscp("48/0x40")
+        with pytest.raises(AclCliBackendError):
             normalize_dscp("abc")
+        with pytest.raises(AclCliBackendError):
+            normalize_dscp("0xzz")
 
 
 class TestNormalizePort(object):
     def test_values(self):
         assert normalize_port("22") == "22"
         assert normalize_port("65535") == "65535"
+        assert normalize_port("0x16") == "22"
+        assert normalize_port("0xFFFF") == "65535"
 
     def test_invalid(self):
-        for bad in ("0", "65536", "abc", ""):
+        for bad in ("0", "65536", "abc", "", "0x10000", "0x0"):
             with pytest.raises(AclCliBackendError):
                 normalize_port(bad)
 
@@ -211,9 +234,12 @@ class TestNormalizePortRange(object):
     def test_values(self):
         assert normalize_port_range("1000-2000") == "1000-2000"
         assert normalize_port_range("010-020") == "10-20"
+        assert normalize_port_range("0x3e8-0x7d0") == "1000-2000"
+        assert normalize_port_range("0x16-0x50") == "22-80"
+        assert normalize_port_range("0x16-443") == "22-443"
 
     def test_invalid(self):
-        for bad in ("2000-1000", "10", "10-20-30", "abc", "a-b"):
+        for bad in ("2000-1000", "10", "10-20-30", "abc", "a-b", "0x0-0x10", "0x10000-0x10010"):
             with pytest.raises(AclCliBackendError):
                 normalize_port_range(bad)
 
@@ -223,8 +249,13 @@ class TestNormalizeIcmp(object):
         assert normalize_icmp_value("0") == "0"
         assert normalize_icmp_value("255") == "255"
 
+    def test_hex_values(self):
+        assert normalize_icmp_value("0x00") == "0"
+        assert normalize_icmp_value("0x08") == "8"
+        assert normalize_icmp_value("0xff") == "255"
+
     def test_invalid(self):
-        for bad in ("256", "-1", "abc"):
+        for bad in ("256", "-1", "abc", "0x100"):
             with pytest.raises(AclCliBackendError):
                 normalize_icmp_value(bad)
 
@@ -234,8 +265,13 @@ class TestNormalizeVlan(object):
         assert normalize_vlan("1") == "1"
         assert normalize_vlan("4094") == "4094"
 
+    def test_hex_values(self):
+        assert normalize_vlan("0x1") == "1"
+        assert normalize_vlan("0x64") == "100"
+        assert normalize_vlan("0xFFE") == "4094"
+
     def test_invalid(self):
-        for bad in ("0", "4095", "abc"):
+        for bad in ("0", "4095", "abc", "0x0", "0xFFF"):
             with pytest.raises(AclCliBackendError):
                 normalize_vlan(bad)
 
@@ -249,6 +285,15 @@ class TestIpVersionChecks(object):
         with pytest.raises(AclCliBackendError) as e:
             check_rule_ip_version({"SRC_IP": "1.1.1.1", "DST_IPV6": "::1"})
         assert e.value.exit_code == EXIT_IP_VERSION_MIXED
+
+    def test_arp_is_ipv4_context(self):
+        # ARP is IPv4-only in YANG.
+        with pytest.raises(AclCliBackendError) as e:
+            check_rule_ip_version(
+                {"IP_TYPE": "ARP", "SRC_IPV6": "2001:db8::1/128"})
+        assert e.value.exit_code == EXIT_IP_VERSION_MIXED
+        assert check_rule_ip_version(
+            {"IP_TYPE": "ARP", "SRC_IP": "10.0.0.1"}) == {"v4"}
 
     def test_rule_versions(self):
         assert check_rule_ip_version({}) == set()
@@ -465,6 +510,9 @@ class TestValidateRule(object):
                         {"dscp": "46", "dst_ip": "10.0.0.2/32"}):
             fields = validate_rule("L3", self.L3, "DROP", options)
             assert fields["DSCP"] == "46"
+        fields = validate_rule(
+            "L3", self.L3, "DROP", {"dscp": "0x1/0x3", "ether_type": "ipv4"})
+        assert fields["DSCP"] == "0x1/0x3"
         # v6 addresses: MIRROR only (L3 is IPv4-only).
         fields = validate_rule(
             "MIRROR", {"type": "MIRROR", "stage": "ingress"}, "MIRROR",
@@ -529,7 +577,9 @@ class TestValidateRule(object):
     def test_ecn_validation(self):
         assert normalize_ecn("0") == "0"
         assert normalize_ecn("3") == "3"
-        for bad in ("4", "-1", "0x2", "abc"):
+        assert normalize_ecn("0x2") == "2"
+        assert normalize_ecn("0X03") == "3"
+        for bad in ("4", "-1", "0x4", "abc"):
             with pytest.raises(AclCliBackendError):
                 normalize_ecn(bad)
 
@@ -1055,6 +1105,19 @@ class TestAddTable(object):
         assert "port conflict" in str(e.value)
         configdb.set_entry("ACL_TABLE", "CLI_A202", None)
 
+    def test_policy_desc_length_limit(self, configdb, skip_verify_ok):
+        # YANG policy_desc: 1..255 chars.
+        add_acl_table(
+            configdb, None, "CLI_DESC255", "L3", "d" * 255, "ingress",
+            None, ["Ethernet207"])
+        assert configdb.get_entry("ACL_TABLE", "CLI_DESC255")["policy_desc"] == "d" * 255
+        configdb.set_entry("ACL_TABLE", "CLI_DESC255", None)
+        with pytest.raises(AclCliBackendError) as e:
+            add_acl_table(
+                configdb, None, "CLI_DESC256", "L3", "d" * 256, "ingress",
+                None, ["Ethernet208"])
+        assert "255" in str(e.value)
+
     def test_ctrlplane_tables_never_conflict_on_ports(self, configdb, skip_verify_ok):
         # Regression: CTRLPLANE tables carry no ports and must not make
         # every data plane port look busy.
@@ -1171,14 +1234,32 @@ class TestAddRule(object):
         configdb.set_entry("ACL_RULE", ("DATAACL", "CLI_RULE_OV"), None)
 
     def test_redirect_rule(self, configdb, skip_verify_ok):
+        # orchagent redirect target is REDIRECT_ACTION.
         add_acl_rule(
             configdb, None, "DATAACL", "CLI_R_REDIR", "5002", "REDIRECT",
             {"src_ip": "10.4.4.4", "redirect_target": "10.0.0.9"},
             skip_verify=True)
         entry = configdb.get_entry("ACL_RULE", "DATAACL|CLI_R_REDIR")
-        assert entry["PACKET_ACTION"] == "REDIRECT"
+        assert "PACKET_ACTION" not in entry
         assert entry["REDIRECT_ACTION"] == "10.0.0.9"
         configdb.set_entry("ACL_RULE", ("DATAACL", "CLI_R_REDIR"), None)
+
+    def test_rule_name_length_limit(self, configdb, skip_verify_ok):
+        # YANG RULE_NAME: 1..255 chars.
+        add_acl_rule(
+            configdb, None, "DATAACL", "R" * 255, "5006", "DROP",
+            {"src_ip": "10.6.6.6"}, skip_verify=True)
+        assert configdb.get_entry("ACL_RULE", "DATAACL|" + "R" * 255)
+        configdb.set_entry("ACL_RULE", ("DATAACL", "R" * 255), None)
+        with pytest.raises(AclCliBackendError) as e:
+            add_acl_rule(
+                configdb, None, "DATAACL", "R" * 256, "5007", "DROP",
+                {"src_ip": "10.6.6.6"}, skip_verify=True)
+        assert "255" in str(e.value)
+        with pytest.raises(AclCliBackendError):
+            add_acl_rule(
+                configdb, None, "DATAACL", "", "5008", "DROP",
+                {"src_ip": "10.6.6.6"}, skip_verify=True)
 
     def test_mirror_rule_requires_session(self, configdb, skip_verify_ok):
         with pytest.raises(AclCliBackendError):

@@ -213,6 +213,13 @@ def normalize_ether_type(value):
     return "0x%04x" % number
 
 
+def _parse_decimal_or_hex(text):
+    """Parse an integer in decimal or 0x hex."""
+    if text.lower().startswith("0x"):
+        return int(text, 16)
+    return int(text)
+
+
 def normalize_ip_protocol(value):
     """
     Normalize --ip-protocol: numeric 1-143 or an ip_protocol_map alias
@@ -224,7 +231,7 @@ def normalize_ip_protocol(value):
         number = IP_PROTOCOL_ALIASES[lowered]
     else:
         try:
-            number = int(text)
+            number = _parse_decimal_or_hex(text)
         except ValueError:
             raise AclCliBackendError(
                 "invalid --ip-protocol value '{}': use a protocol number (1-143) or an alias such as tcp/udp/icmp".format(text))
@@ -295,23 +302,24 @@ def normalize_tcp_flags(value):
 
 def normalize_dscp(value):
     """
-    Normalize --dscp: "48" or "48/0x3f".  Value and mask must be 0-63.
-    A missing mask means match the whole DSCP field (0x3f in orchagent).
+    Normalize --dscp: 0-63 in decimal or 0x hex, optionally "value/mask"
+    with mask 0-63.  A "value/mask" pair is written as configured; a
+    bare value is stored in decimal.
     """
     text = str(value).strip()
     if "/" in text:
         value_part, mask_part = text.split("/", 1)
         try:
-            number = int(value_part)
-            mask = int(mask_part, 16) if mask_part.lower().startswith("0x") else int(mask_part)
+            number = _parse_decimal_or_hex(value_part.strip())
+            mask = _parse_decimal_or_hex(mask_part.strip())
         except ValueError:
             raise AclCliBackendError("invalid --dscp value '{}'".format(text))
         if not (0 <= number <= 63) or not (0 <= mask <= 63):
             raise AclCliBackendError(
                 "invalid --dscp value '{}': value and mask must be in range 0-63".format(text))
-        return "%d/0x%x" % (number, mask)
+        return str(text)
     try:
-        number = int(text)
+        number = _parse_decimal_or_hex(text)
     except ValueError:
         raise AclCliBackendError("invalid --dscp value '{}'".format(text))
     if not 0 <= number <= 63:
@@ -322,12 +330,11 @@ def normalize_dscp(value):
 
 def normalize_ecn(value):
     """
-    Normalize --ecn: a single ECN codepoint 0-3 (RFC 3168).  orchagent stores
-    the value with a fixed 0x03 mask, so no mask is accepted.
+    Normalize --ecn: a single ECN codepoint 0-3 (RFC 3168), decimal or 0x hex.
     """
     text = str(value).strip()
     try:
-        number = int(text)
+        number = _parse_decimal_or_hex(text)
     except ValueError:
         raise AclCliBackendError("invalid --ecn value '{}'".format(text))
     if not 0 <= number <= 3:
@@ -381,11 +388,11 @@ def normalize_aeth_syndrome(value):
 
 def normalize_port(value):
     """
-    Normalize a single L4 port value (1-65535).
+    Normalize a single L4 port value (1-65535), decimal or 0x hex.
     """
     text = str(value).strip()
     try:
-        number = int(text)
+        number = _parse_decimal_or_hex(text)
     except ValueError:
         raise AclCliBackendError("invalid L4 port value '{}'".format(text))
     if not 1 <= number <= 65535:
@@ -396,14 +403,20 @@ def normalize_port(value):
 
 def normalize_port_range(value):
     """
-    Normalize an L4 port range "N-M" with 1 <= N <= M <= 65535.
+    Normalize an L4 port range "N-M" with 1 <= N <= M <= 65535, decimal or
+    0x hex on each side.
     """
     text = str(value).strip()
-    match = re.match(r"^(\d+)\s*-\s*(\d+)$", text)
+    match = re.match(r"^(0[xX][0-9a-fA-F]+|\d+)\s*-\s*(0[xX][0-9a-fA-F]+|\d+)$", text)
     if not match:
         raise AclCliBackendError(
             "invalid L4 port range '{}': expected format N-M".format(text))
-    low, high = int(match.group(1)), int(match.group(2))
+    try:
+        low = _parse_decimal_or_hex(match.group(1))
+        high = _parse_decimal_or_hex(match.group(2))
+    except ValueError:
+        raise AclCliBackendError(
+            "invalid L4 port range '{}': expected format N-M".format(text))
     if not (1 <= low <= 65535) or not (1 <= high <= 65535) or low > high:
         raise AclCliBackendError(
             "invalid L4 port range '{}': ports must be in range 1-65535 and N must not exceed M".format(text))
@@ -412,11 +425,11 @@ def normalize_port_range(value):
 
 def normalize_icmp_value(value, option_name="--icmp"):
     """
-    Normalize an ICMP type/code value (0-255).
+    Normalize an ICMP type/code value (0-255), decimal or 0x hex.
     """
     text = str(value).strip()
     try:
-        number = int(text)
+        number = _parse_decimal_or_hex(text)
     except ValueError:
         raise AclCliBackendError("invalid {} value '{}'".format(option_name, text))
     if not 0 <= number <= 255:
@@ -427,11 +440,11 @@ def normalize_icmp_value(value, option_name="--icmp"):
 
 def normalize_vlan(value):
     """
-    Normalize --vlan-id (1-4094).
+    Normalize --vlan-id (1-4094), decimal or 0x hex.
     """
     text = str(value).strip()
     try:
-        number = int(text)
+        number = _parse_decimal_or_hex(text)
     except ValueError:
         raise AclCliBackendError("invalid --vlan-id value '{}'".format(text))
     if not 1 <= number <= 4094:
@@ -500,7 +513,11 @@ def _match_field_version(field, value):
     if field in ("SRC_IPV6", "DST_IPV6") or field in ICMP_V6_FIELDS:
         return "v6"
     if field == "IP_TYPE":
-        return IP_TYPE_VERSION.get(str(value).upper())
+        # ARP is IPv4-only in YANG.
+        upper = str(value).upper()
+        if upper == "ARP":
+            return "v4"
+        return IP_TYPE_VERSION.get(upper)
     if field == "ETHER_TYPE":
         try:
             number = int(str(value), 16)
@@ -1135,9 +1152,16 @@ def add_acl_table(configdb, namespace, table_name, table_type, policy_desc, stag
     if configdb.get_entry(ACL_TABLE, table_name):
         raise AclCliBackendError("ACL table '{}' already exists".format(table_name))
 
+    if not policy_desc:
+        policy_desc = table_name
+    # YANG policy_desc: 1..255 chars.
+    if not 1 <= len(str(policy_desc)) <= 255:
+        raise AclCliBackendError(
+            "invalid policy description '{}': must be 1-255 characters".format(policy_desc))
+
     table_info = {
         "type": table_type,
-        "policy_desc": policy_desc if policy_desc else "",
+        "policy_desc": policy_desc,
         "stage": str(stage).lower(),
     }
 
@@ -1181,6 +1205,11 @@ def add_acl_rule(configdb, namespace, table_name, rule_name, priority, action,
     """
     Validate and create an ACL_RULE entry.
     """
+    # YANG RULE_NAME: 1..255 chars.
+    if rule_name is None or not str(rule_name) or len(str(rule_name)) > 255:
+        raise AclCliBackendError(
+            "invalid rule name '{}': must be 1-255 characters".format(rule_name))
+
     table_entry = configdb.get_entry(ACL_TABLE, table_name)
     if not table_entry:
         raise AclCliBackendError("ACL table '{}' does not exist".format(table_name))
@@ -1239,7 +1268,7 @@ def add_acl_rule(configdb, namespace, table_name, rule_name, priority, action,
     if action_upper == "MIRROR":
         full_fields[AclAction.MIRROR_INGRESS] = match_options["mirror_ingress_action"]
     elif action_upper == "REDIRECT":
-        full_fields[AclAction.PACKET] = "REDIRECT"
+        # orchagent only uses REDIRECT_ACTION as the redirect target.
         full_fields[AclAction.REDIRECT] = match_options["redirect_target"]
     else:
         full_fields[AclAction.PACKET] = action_upper
