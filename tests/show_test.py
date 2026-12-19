@@ -1527,6 +1527,13 @@ class TestShow(object):
         mock_run_command.assert_called_with(['sudo', 'lldpshow'], display_cmd=True)
 
     @patch('show.main.run_command')
+    def test_show_lldp_configuration(self, mock_run_command):
+        runner = CliRunner()
+        result = runner.invoke(show.cli.commands['lldp'].commands["configuration"], ['--verbose'])
+        assert result.exit_code == 0
+        mock_run_command.assert_called_with(['sudo', 'lldpshow', '-c'], display_cmd=True)
+
+    @patch('show.main.run_command')
     def test_show_environment(self, mock_run_command):
         runner = CliRunner()
         result = runner.invoke(show.cli.commands['environment'], ['--verbose'])

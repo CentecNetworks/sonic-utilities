@@ -1,4 +1,6 @@
 import os
+import subprocess
+from unittest.mock import patch
 
 from click.testing import CliRunner
 from utilities_common.general import load_module_from_source
@@ -99,6 +101,38 @@ class TestLldp(object):
         lldp.parse_info(lldp_detail_info=True)
         output = lldp.get_summary_output(lldp_detail_info=True)
         assert output.strip('\n') == expected_lldpctl_xml_output[0].strip('\n')
+
+    @patch('lldpshow.subprocess.Popen')
+    def test_get_configuration(self, mock_popen):
+        expected = ('Global configuration\n'
+                    '  Configuration:\n'
+                    '    Transmit delay: 30\n'
+                    '    Transmit hold: 4\n')
+        proc = mock_popen.return_value
+        proc.communicate.return_value = (expected, '')
+        proc.wait.return_value = 0
+
+        lldp = lldpshow.Lldpshow()
+        lldp.lldp_instance = ['']
+
+        # lldpcli's result is passed through unchanged (no parsing/formatting).
+        assert lldp.get_configuration() == expected
+        mock_popen.assert_called_once_with(
+            ['sudo', 'docker', 'exec', '-i', 'lldp', 'lldpcli',
+             'show', 'configuration'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    @patch('lldpshow.subprocess.Popen')
+    def test_get_configuration_failure(self, mock_popen):
+        proc = mock_popen.return_value
+        proc.communicate.return_value = ('', 'lldpd not running')
+        proc.wait.return_value = 1
+
+        lldp = lldpshow.Lldpshow()
+        lldp.lldp_instance = ['']
+
+        assert lldp.get_configuration() is None
+        assert lldp.err == 'lldpd not running'
 
     @classmethod
     def teardown_class(cls):

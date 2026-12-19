@@ -1717,6 +1717,13 @@ def table(verbose):
     cmd = ['sudo', 'lldpshow']
     run_command(cmd, display_cmd=verbose)
 
+# 'configuration' subcommand ("show lldp configuration")
+@lldp.command(name='configuration')
+@click.option('--verbose', is_flag=True, help="Enable verbose output")
+def configuration(verbose):
+    """Show the running lldpd configuration"""
+    # lldpshow -c -> `lldpcli show configuration`; runtime state, not CONFIG_DB.
+    run_command(['sudo', 'lldpshow', '-c'], display_cmd=verbose)
 
 #
 # 'logging' command ("show logging")

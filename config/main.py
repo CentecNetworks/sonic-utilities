@@ -76,6 +76,7 @@ from . import bgp_cli
 from . import stp
 from . import evpn_mh
 from . import llr
+from . import lldp
 
 # mock masic APIs for unit test
 try:
@@ -2014,6 +2015,9 @@ config.add_command(stp.spanning_tree)
 
 # add llr commands
 config.add_command(llr.llr)
+
+# add lldp commands
+config.add_command(lldp.lldp)
 
 # add mclag commands
 config.add_command(mclag.mclag)

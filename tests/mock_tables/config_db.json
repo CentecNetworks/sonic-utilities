@@ -1,4 +1,16 @@
 {
+    "LLDP|GLOBAL": {
+        "enabled": "true",
+        "mode": "TRANSMIT",
+        "hello_time": "12",
+        "multiplier": "5",
+        "system_name": "sonic",
+        "system_description": "sonic-system"
+    },
+    "LLDP_PORT|Ethernet0": {
+        "enabled": "true",
+        "mode": "RECEIVE"
+    },
     "SFLOW|global": {
         "admin_state": "up",
         "sample_direction": "both",

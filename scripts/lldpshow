@@ -110,6 +110,27 @@ class Lldpshow(object):
         if self.err:
             self.lldpraw = []
 
+    def get_configuration(self):
+        """Return ``lldpcli show configuration`` output from every lldp instance.
+
+        lldpcli has no ``save``; output is passed through verbatim.  Iteration
+        mirrors ``get_info()`` so each namespace's lldpd is queried.
+        """
+        output = ''
+        for instance_num in self.lldp_instance:
+            lldp_cmd = ['sudo', 'docker', 'exec', '-i',
+                        'lldp{}'.format(instance_num), 'lldpcli',
+                        'show', 'configuration']
+            p = subprocess.Popen(lldp_cmd, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            (configuration, err) = p.communicate()
+            if p.wait() == 0:
+                output += configuration
+            else:
+                self.err = err
+                return None
+        return output
+
     def parse_cap(self, capabs):
         """
         capabilities that are turned on for each interface
@@ -202,12 +223,18 @@ def main():
                                       lldpshow -d
                                       lldpshow -d -p Ethernet0
                                       lldpshow -p Ethernet0
+                                      lldpshow -c
                                       """)
 
     parser.add_argument('-d', '--detail', action='store_true', help='LLDP neighbors detail information', default=False)
     parser.add_argument('-p', '--port', type=str, help='LLDP neighbors detail information for given port', default=None)
+    parser.add_argument('-c', '--configuration', action='store_true',
+                        help='Show the running LLDP configuration (lldpcli show configuration)', default=False)
     parser.add_argument('-v', '--version', action='version', version='%(prog)s 1.0')
     args = parser.parse_args()
+
+    if args.configuration and (args.detail or args.port):
+        parser.error('-c/--configuration cannot be combined with -d/-p')
 
     lldp_detail_info = args.detail
     lldp_port = args.port
@@ -217,6 +244,14 @@ def main():
 
     try:
         lldp = Lldpshow()
+        if args.configuration:
+            # Delegate to lldpcli and pass its result straight back to the CLI.
+            configuration = lldp.get_configuration()
+            if configuration is None:
+                print("Error: {}".format(lldp.err), file=sys.stderr)
+                sys.exit(1)
+            print(configuration, end='')
+            return
         lldp.get_info(lldp_detail_info, lldp_port)
         lldp.parse_info(lldp_detail_info)
         output_summary = lldp.get_summary_output(lldp_detail_info)
