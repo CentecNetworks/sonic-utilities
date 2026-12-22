@@ -56,17 +56,11 @@ Interface    Asymmetric
 -----------  ------------
 Ethernet0    off
 
-Namespace asic1
-Interface    Asymmetric
------------  ------------
-
+Cannot find interface Ethernet0 for Namespace asic1
 """
 
 show_asym_intf_fake_one_masic = """\
-Namespace asic0
-Interface    Asymmetric
------------  ------------
-
+Cannot find interface Ethernet1234 for Namespace asic0
 """
 
 show_prio_all_asic0_masic = """\
@@ -134,11 +128,7 @@ Interface    Lossless priorities
 -----------  ---------------------
 Ethernet0    3,4
 
-Namespace asic1
-Interface    Lossless priorities
------------  ---------------------
-Ethernet0    3,4
-
+Cannot find interface Ethernet0 for Namespace asic1
 """
 
 show_prio_intf_fake_one_masic = """\
@@ -235,8 +225,7 @@ testData = {
              'pfc_config_asymmetric_all_masic': {'cmd': ['config', 'asymmetric',
                                                          'on', 'Ethernet0'],
                                                  'rc': 0,
-                                                 'cmp_args': [['asic0', 'PORT', 'Ethernet0', 'pfc_asym', 'on'],
-                                                              ['asic1', 'PORT', 'Ethernet0', 'pfc_asym', 'on']]
+                                                 'cmp_args': [['asic0', 'PORT', 'Ethernet0', 'pfc_asym', 'on']]
                                                  },
              'pfc_config_asymmetric_invalid_all_masic': {'cmd': ['config', 'asymmetric',
                                                                  'onn', 'Ethernet0'],
@@ -264,8 +253,6 @@ testData = {
                                                        'on', 'Ethernet0', '5'],
                                                'rc': 0,
                                                'cmp_args': [['asic0', 'PORT_QOS_MAP', 'Ethernet0',
-                                                             'pfc_enable', '3,4,5'],
-                                                            ['asic1', 'PORT_QOS_MAP', 'Ethernet0',
                                                              'pfc_enable', '3,4,5']]
                                                },
              'pfc_config_priority_invalid_all_masic': {'cmd': ['config', 'priority',

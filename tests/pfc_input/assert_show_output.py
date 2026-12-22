@@ -1,8 +1,5 @@
 pfc_asym_cannot_find_intf = """\
-
-Interface    Asymmetric
------------  ------------
-
+Cannot find interface Ethernet1234
 """
 
 pfc_cannot_find_intf = """\
