@@ -97,6 +97,8 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help', '-?'])
 
 SONIC_GENERATED_SERVICE_PATH = '/etc/sonic/generated_services.conf'
 SONIC_CFGGEN_PATH = '/usr/local/bin/sonic-cfggen'
+HOSTCFGD_TIMER = 'hostcfgd.timer'
+HOSTCFGD_SERVICE = 'hostcfgd.service'
 VLAN_SUB_INTERFACE_SEPARATOR = '.'
 SUBINTF_VLAN_ID_ERROR = "Invalid subinterface {interface_name}: VLAN ID must be in range 1-4094"
 ASIC_CONF_FILENAME = 'asic.conf'
@@ -4451,6 +4453,44 @@ def warm_restart_bgp_eoiu(ctx, namespace, enable):
             ctx.fail("Invalid ConfigDB. Error: {}".format(e))
 
 
+def _run_systemctl_check(args, timeout=10):
+    """Return exit code of a read-only systemctl query, or None if systemctl
+    is not usable on this host (e.g. unit-test environment, non-systemd)."""
+    try:
+        return subprocess.run(['systemctl'] + args,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              timeout=timeout).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def check_hostcfgd_service():
+    """Fail fast unless hostcfgd.service is active before writing MGMT_VRF_CONFIG.
+
+    hostcfgd applies mgmt VRF changes at runtime: on MGMT_VRF_CONFIG update its
+    MgmtIfaceCfg.update_mgmt_vrf() restarts interfaces-config and chrony. It is
+    pulled up by hostcfgd.timer ~90s after boot (ordered after sonic.target),
+    and it caches the CONFIG_DB value present at its own startup as initial
+    state. A value written before hostcfgd starts would therefore not be
+    applied to the running system until reboot, so refuse the write instead.
+    """
+    timer_rc = _run_systemctl_check(['is-enabled', '--quiet', HOSTCFGD_TIMER])
+    if timer_rc is None:
+        return
+    if timer_rc != 0:
+        click.echo("Warning: {} is not enabled on this system; the mgmt VRF "
+                   "change will only be applied at next reboot.".format(HOSTCFGD_TIMER),
+                   err=True)
+        return
+
+    if _run_systemctl_check(['is-active', '--quiet', HOSTCFGD_SERVICE]) != 0:
+        ctx = click.get_current_context()
+        ctx.fail("{} is not active; the mgmt VRF configuration was not "
+                 "modified. Retry the command after the service becomes "
+                 "active.".format(HOSTCFGD_SERVICE))
+
+
 def vrf_add_management_vrf(config_db):
     """Enable management vrf in config DB"""
 
@@ -4458,6 +4498,7 @@ def vrf_add_management_vrf(config_db):
     if entry and entry['mgmtVrfEnabled'] == 'true' :
         click.echo("ManagementVRF is already Enabled.")
         return None
+    check_hostcfgd_service()
     try:
         config_db.mod_entry('MGMT_VRF_CONFIG', "vrf_global", {"mgmtVrfEnabled": "true"})
     except ValueError as e:
@@ -4472,6 +4513,7 @@ def vrf_delete_management_vrf(config_db):
     if not entry or entry['mgmtVrfEnabled'] == 'false' :
         click.echo("ManagementVRF is already Disabled.")
         return None
+    check_hostcfgd_service()
     try:
         config_db.mod_entry('MGMT_VRF_CONFIG', "vrf_global", {"mgmtVrfEnabled": "false"})
     except ValueError as e:
