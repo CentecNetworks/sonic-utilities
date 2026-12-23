@@ -1498,6 +1498,16 @@ def route(args, namespace, display, verbose):
     bgp_common.show_routes(args, namespace, display, verbose, "ip")
 
 #
+# 'arp2host' subcommand ("show ip arp2host")
+#
+
+@ip.command()
+def arp2host():
+    """Show ARP-to-host table"""
+    cmd = ['sudo', bgp_util.get_vtysh_shell_cmd(), '-c', 'show ip route table 200']
+    run_command(cmd)
+
+#
 # 'prefix-list' subcommand ("show ip prefix-list")
 #
 

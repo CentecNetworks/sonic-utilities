@@ -455,6 +455,67 @@ def interface_is_in_portchannel(portchannel_member_table, interface_name):
     return False
 
 
+def is_valid_arp2host_interface(config_db, interface_name):
+    """Validate an interface for arp2host configuration.
+
+    Accepts an interface alias; returns (canonical interface name, interface
+    table name). Raises ValueError with the unified message "<name> is not a
+    router interface" when the interface is not an existing Ethernet /
+    PortChannel / Vlan interface, is not a router interface (no
+    INTERFACE / PORTCHANNEL_INTERFACE / VLAN_INTERFACE entry exists), or is a
+    member of a portchannel or a vlan. All rejections share this message.
+    """
+    error = ValueError("{} is not a router interface".format(interface_name))
+    if not interface_name:
+        raise error
+
+    port_table = config_db.get_table('PORT')
+    portchannel_table = config_db.get_table('PORTCHANNEL')
+
+    canonical = interface_name
+    if canonical not in port_table:
+        for port_name, port_attrs in port_table.items():
+            if port_attrs.get('alias') == interface_name:
+                canonical = port_name
+                break
+
+    # Member ports are rejected first: it is the fundamental reason
+    portchannel_member_table = config_db.get_table('PORTCHANNEL_MEMBER')
+    for key in portchannel_member_table:
+        if isinstance(key, tuple) and len(key) > 1 and key[1] == canonical:
+            raise error
+
+    vlan_member_table = config_db.get_table('VLAN_MEMBER')
+    for key in vlan_member_table:
+        if isinstance(key, tuple) and len(key) > 1 and key[1] == canonical:
+            raise error
+
+    # arp2host requires a router interface: the L3 interface entry must
+    # exist (a PortChannel without an IP has no PORTCHANNEL_INTERFACE entry
+    # and neighbors will never be learned on it)
+    def _routed(table, name):
+        return any(key == name or (isinstance(key, tuple) and key[0] == name)
+                   for key in table)
+
+    interface_table = config_db.get_table('INTERFACE')
+    portchannel_interface_table = config_db.get_table('PORTCHANNEL_INTERFACE')
+    vlan_interface_table = config_db.get_table('VLAN_INTERFACE')
+
+    table_name = None
+    if canonical in port_table:
+        if _routed(interface_table, canonical):
+            table_name = 'INTERFACE'
+    elif canonical in portchannel_table:
+        if _routed(portchannel_interface_table, canonical):
+            table_name = 'PORTCHANNEL_INTERFACE'
+    elif _routed(vlan_interface_table, canonical):
+        table_name = 'VLAN_INTERFACE'
+    if table_name is None:
+        raise error
+
+    return canonical, table_name
+
+
 def is_vxlan_tunnel_exists(config_db, vxlan_tunnel_name):
     """Check if VXLAN tunnel exists
     """

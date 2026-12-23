@@ -5634,6 +5634,31 @@ def shutdown(ctx, interface_name):
         config_db.mod_entry(table_name, intf, {"admin_status": "down"})
 
 #
+# 'arp2host' subcommand ('config interface arp2host ...')
+#
+
+@interface.command()
+@click.argument('ifname', metavar='<ifname>', required=True)
+@click.argument('state', metavar='<enable|disable>', required=True, type=click.Choice(['enable', 'disable']))
+@click.pass_context
+def arp2host(ctx, ifname, state):
+    """Enable/disable ARP-to-host on an interface"""
+    config_db = ValidatedConfigDBConnector(ctx.obj['config_db'])
+
+    if clicommon.get_interface_naming_mode() == "alias":
+        ifname = interface_alias_to_name(config_db, ifname)
+        if ifname is None:
+            ctx.fail("'ifname' is None!")
+
+    try:
+        canonical, table_name = clicommon.is_valid_arp2host_interface(config_db, ifname)
+    except ValueError as err:
+        ctx.fail(str(err))
+
+    log.log_info("'arp2host {} {}' executing...".format(canonical, state))
+    config_db.mod_entry(table_name, canonical, {"arp2host": state})
+
+#
 # 'sys-mac' group ('config interface sys-mac ...')
 #
 

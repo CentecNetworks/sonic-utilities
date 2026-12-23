@@ -186,6 +186,45 @@ def status(interfacename, namespace, display, verbose):
     clicommon.run_command(cmd, display_cmd=verbose)
 
 
+#
+# 'arp2host' subgroup ("show interfaces arp2host ...")
+#
+
+@interfaces.group('arp2host')
+def arp2host():
+    """Show interface arp2host information"""
+    pass
+
+#
+# 'status' subcommand ("show interfaces arp2host status")
+#
+
+@arp2host.command('status')
+def arp2host_status():
+    """Show interface arp2host status"""
+    config_db = ConfigDBConnector()
+    config_db.connect()
+
+    header = ['Interface', 'Arp2host Status']
+    body = []
+    for table_name in ['INTERFACE', 'PORTCHANNEL_INTERFACE', 'VLAN_INTERFACE']:
+        table = config_db.get_table(table_name)
+        for ifname in natsorted(str(key) for key in table
+                                if not isinstance(key, tuple)):
+            # Missing arp2host field == disable
+            arp2host_cfg = table[ifname].get('arp2host', "disable")
+            display_name = ifname
+            if clicommon.get_interface_naming_mode() == "alias":
+                port_table = config_db.get_table('PORT')
+                display_name = port_table.get(ifname, {}).get('alias', ifname)
+            body.append((display_name, arp2host_cfg))
+
+    if body:
+        click.echo(tabulate(body, headers=header))
+    else:
+        click.echo("No arp2host configuration found on any interface")
+
+
 @interfaces.command()
 @click.argument('interfacename', required=False)
 @multi_asic_util.multi_asic_click_options
