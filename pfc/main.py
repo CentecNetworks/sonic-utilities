@@ -120,7 +120,10 @@ class Pfc(object):
             enable_prio.remove(priority)
 
         enable_prio.sort()
-        self.config_db.mod_entry(PORT_QOS_MAP_TABLE_NAME, interface, {'pfc_enable': ','.join(enable_prio)})
+        # Mirror pfcwd_sw_enable so hw/sw PFC watchdog can resolve lossless TCs without a separate config step
+        self.config_db.mod_entry(PORT_QOS_MAP_TABLE_NAME, interface,
+                                 {'pfc_enable': ','.join(enable_prio),
+                                  'pfcwd_sw_enable': ','.join(enable_prio)})
         self.dump_config_to_json(PORT_QOS_MAP_TABLE_NAME, self.multi_asic.current_namespace)
 
     @multi_asic_util.run_on_multi_asic

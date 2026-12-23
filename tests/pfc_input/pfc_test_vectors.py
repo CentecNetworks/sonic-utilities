@@ -239,7 +239,9 @@ testData = {
                                                        '--namespace', 'asic0'],
                                                'rc': 0,
                                                'cmp_args': [['asic0', 'PORT_QOS_MAP', 'Ethernet0',
-                                                             'pfc_enable', '3,4,5']]
+                                                             'pfc_enable', '3,4,5'],
+                                                             ['asic0', 'PORT_QOS_MAP', 'Ethernet0',
+                                                             'pfcwd_sw_enable', '3,4,5']]
                                                },
              'pfc_config_priority_invalid_one_masic': {'cmd': ['config', 'priority',
                                                                'onn', 'Ethernet0', '5',
@@ -253,7 +255,9 @@ testData = {
                                                        'on', 'Ethernet0', '5'],
                                                'rc': 0,
                                                'cmp_args': [['asic0', 'PORT_QOS_MAP', 'Ethernet0',
-                                                             'pfc_enable', '3,4,5']]
+                                                             'pfc_enable', '3,4,5'],
+                                                             ['asic0', 'PORT_QOS_MAP', 'Ethernet0',
+                                                             'pfcwd_sw_enable', '3,4,5']]
                                                },
              'pfc_config_priority_invalid_all_masic': {'cmd': ['config', 'priority',
                                                                'onn', 'Ethernet0', '5'],

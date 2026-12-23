@@ -96,4 +96,5 @@ class TestPfc(TestPfcBase):
     def test_pfc_config_priority(self):
         self.executor(pfc.cli, ['config', 'priority', 'on', 'Ethernet0', '5'],
                       # namespace, table, key, field, expected_val
-                      expected_cfgdb_entries=[('', 'PORT_QOS_MAP', 'Ethernet0', 'pfc_enable', '3,4,5')])
+                      expected_cfgdb_entries=[('', 'PORT_QOS_MAP', 'Ethernet0', 'pfc_enable', '3,4,5'),
+                                              ('', 'PORT_QOS_MAP', 'Ethernet0', 'pfcwd_sw_enable', '3,4,5')])
