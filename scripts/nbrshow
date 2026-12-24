@@ -16,19 +16,17 @@
 
     Example of the output:
     admin@str~$nbrshow -4
-    Address       MacAddress         Iface            Vlan
-    ------------  -----------------  ---------------  ------
-    10.0.0.57     52:54:00:87:8f:2c  PortChannel0001  -
-    10.64.246.1   00:00:5e:00:01:f6  eth0             -
-    192.168.0.2   24:8a:07:4c:f5:0a  Ethernet20       1000
+    Address       MacAddress         Iface            Vlan    Status     Type
+    ------------  -----------------  ---------------  ------  ---------  --------
+    10.0.0.57     52:54:00:87:8f:2c  PortChannel0001  -       REACHABLE  dynamic
+    192.168.0.2   24:8a:07:4c:f5:0a  Ethernet20       1000    PERMANENT  static
     ..
     Total number of entries 10
     admin@str:~$ nbrshow -6 -ip fc00::72
-    Address    MacAddress         Iface            Vlan    Status
-    ---------  -----------------  ---------------  ------  ---------
-    fc00::72   52:54:00:87:8f:2c  PortChannel0001  -       REACHABLE
+    Address    MacAddress         Iface            Vlan    Status     Type
+    ---------  -----------------  ---------------  ------  ---------  --------
+    fc00::72   52:54:00:87:8f:2c  PortChannel0001  -       REACHABLE  dynamic
     Total number of entries 1
-
 """
 import argparse
 import json
@@ -76,10 +74,29 @@ class NbrBase(object):
             self.if_name_map, self.if_oid_map = port_util.get_interface_oid_map(self.db)
             self.if_br_oid_map = port_util.get_bridge_port_map(self.db)
             self.fetch_fdb_data()
+        self.static_neighs = self.fetch_static_neighs()
         self.cmd = cmd
         self.err = None
         self.nbrdata = []
         return
+
+    def fetch_static_neighs(self):
+        """
+            Fetch statically configured neighbors (interface, ip) pairs
+            from CONFIG_DB NEIGH table.
+        """
+        static = set()
+        try:
+            self.db.connect(self.db.CONFIG_DB)
+            keys = self.db.keys(self.db.CONFIG_DB, 'NEIGH|*') or []
+            self.db.close(self.db.CONFIG_DB)
+            for key in keys:
+                parts = key.split('|')
+                if len(parts) >= 3:
+                    static.add((parts[1], parts[2]))
+        except Exception:
+            pass
+        return static
 
     def fetch_fdb_data(self):
         """
@@ -165,6 +182,7 @@ class NbrBase(object):
         for ent in self.nbrdata:
 
             self.NBR_COUNT += 1
+            is_static = (ent[2], ent[0]) in self.static_neighs
             vlan = '-'
             if 'Vlan' in ent[2]:
                 vlanid = int(re.search(r'\d+', ent[2]).group())
@@ -177,6 +195,7 @@ class NbrBase(object):
                 else:
                     ent[2] = '-'
             ent.insert(vpos, vlan)
+            ent.append('static' if is_static else 'dynamic')
             output.append(ent)
 
         self.nbrdata = natsorted(output, key=lambda x: x[0])
@@ -192,28 +211,31 @@ class NbrBase(object):
 
 
 class ArpShow(NbrBase):
-
-    HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan']
-    CMD = ["/usr/sbin/arp", "-n"]
+    """
+    Wrapper class for 'ip -4 neigh show' command
+    """
+    HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan', 'Status', 'Type']
+    CMD = ["/bin/ip", "-4", "neigh", "show"]
 
     def __init__(self, ipaddr, iface, namespace=None, exclude_vlan=False):
 
         cmd = list(self.CMD)
-        if iface is not None:
-            cmd += ['-i', iface]
-
         if ipaddr is not None:
-            cmd += ['--', ipaddr]
+            cmd.append(ipaddr)
 
+        if iface is not None:
+            cmd += ['dev', iface]
+
+        self.iface = iface
         NbrBase.__init__(self, cmd, namespace, exclude_vlan)
         return
 
     def display(self):
         """
-            Format "arp -n" output from kernel
-            Address        HWtype  HWaddress           Flags Mask    Iface
-            10.64.246.2    ether   f4:b5:2f:79:b3:f0   C             eth0
-            10.0.0.63      ether   52:54:00:ae:11:49   C             PortChannel0004
+            Format "ip -4 neigh show" output from kernel
+            10.64.246.2 dev Vlan1000 lladdr 52:54:00:ae:11:49 REACHABLE
+            10.0.0.63 dev Vlan1000 lladdr 52:54:00:ae:11:49 PERMANENT
+            10.0.0.70 dev Vlan1000  FAILED
         """
         self.arpraw = self.fetch_nbr_data()
 
@@ -221,11 +243,29 @@ class ArpShow(NbrBase):
             self.display_err()
             return
 
-        for line in self.arpraw.splitlines()[1:]:
-            if 'ether' not in line.split():
+        for line in self.arpraw.splitlines()[:]:
+            split = line.split()
+            if not split:
                 continue
 
-            ent = line.split()[::2]
+            if len(split) >= 3 and split[1] == 'dev':
+                ifname = split[2]
+                rest = split[3:]
+            elif self.iface is not None:
+                # "ip -4 neigh show dev X" omits the dev field
+                ifname = self.iface
+                rest = split[1:]
+            else:
+                continue
+
+            mac = '-'
+            if 'lladdr' in rest:
+                mac = rest[rest.index('lladdr') + 1]
+
+            # kernel neighbor state: REACHABLE/STALE/DELAY/PROBE/FAILED/INCOMPLETE/PERMANENT...
+            state = rest[-1] if rest else 'INCOMPLETE'
+
+            ent = [split[0], mac, ifname, state]
             self.nbrdata.append(ent)
 
         super(ArpShow, self).display()
@@ -233,7 +273,7 @@ class ArpShow(NbrBase):
 
 class NeighShow(NbrBase):
 
-    HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan', 'Status']
+    HEADER = ['Address', 'MacAddress', 'Iface', 'Vlan', 'Status', 'Type']
     CMD = ["/bin/ip", "-6", "neigh", "show"]
 
     def __init__(self, ipaddr, iface, namespace=None, exclude_vlan=False):

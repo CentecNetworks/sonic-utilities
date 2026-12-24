@@ -51,6 +51,7 @@ from utilities_common import hft as hft_common
 from .utils import log
 
 from . import aaa
+from . import arp
 from . import bmc
 from . import chassis_modules
 from . import liquid_cool
@@ -1995,6 +1996,8 @@ def config(ctx):
 config.add_command(aaa.aaa)
 config.add_command(aaa.tacacs)
 config.add_command(aaa.radius)
+config.add_command(arp.arp)
+config.add_command(arp.arp_timeout)
 config.add_command(bmc.bmc)
 config.add_command(chassis_modules.chassis)
 config.add_command(liquid_cool.liquid_cool)

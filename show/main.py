@@ -505,6 +505,70 @@ def ndp(ip6address, iface, namespace, exclude_vlan, display, verbose):
 
     run_command(cmd, display_cmd=verbose)
 
+#
+# 'arp-timeout' command ("show arp-timeout")
+#
+
+def _read_kernel_aging_time(alias, family, namespace=None):
+    """Read the effective neigh base_reachable_time (seconds) from the kernel."""
+    cmd = ['sysctl', '-n', 'net.{0}.neigh.{1}.base_reachable_time'.format(family, alias)]
+    if namespace:
+        cmd = ['sudo', 'ip', 'netns', 'exec', namespace] + cmd
+    try:
+        out, _ = run_command(cmd, return_cmd=True, ignore_error=True, shell=False)
+    except Exception:
+        return '-'
+    if out is None:
+        return '-'
+    value = str(out).strip()
+    return value if value.isdigit() else '-'
+
+@cli.command('arp-timeout')
+@click.option('--namespace',
+              '-n',
+              'namespace',
+              required=False,
+              default=None,
+              type=str,
+              show_default=True,
+              help='Namespace name or all',
+              callback=multi_asic_util.multi_asic_namespace_validation_callback)
+@click.option('--verbose', is_flag=True, help="Enable verbose output")
+def arp_timeout(namespace, verbose):
+    """Show dynamic ARP/ND aging time (global configuration and effective value per interface)"""
+    config_db = ConfigDBConnector()
+    config_db.connect()
+
+    # Platform default comes from the kernel 'default' neigh sysctl domain
+    # (SONiC images set base_reachable_time_ms=1800000, i.e. 1800 seconds).
+    default_timeout = _read_kernel_aging_time('default', 'ipv4', namespace)
+    default_timeout = default_timeout if default_timeout != '-' else '30'
+
+    entry = config_db.get_entry('DEVICE_METADATA', 'localhost') or {}
+    configured = entry.get('arp_timeout')
+    if not configured or configured == default_timeout:
+        click.echo("Global ARP/ND aging time: default ({} seconds)".format(default_timeout))
+    else:
+        click.echo("Global ARP/ND aging time: {} seconds (configured)".format(configured))
+
+    headers = ['Interface', 'Kernel v4 (s)', 'Kernel v6 (s)']
+    body = []
+
+    for table_name in ('INTERFACE', 'VLAN_INTERFACE', 'PORTCHANNEL_INTERFACE'):
+        table = config_db.get_table(table_name) or {}
+        for key, fields in table.items():
+            if isinstance(key, tuple) or '|' in key:
+                # skip ip-prefix entries, only interface level entries are L3 interfaces
+                continue
+            body.append([
+                key,
+                _read_kernel_aging_time(key, 'ipv4', namespace),
+                _read_kernel_aging_time(key, 'ipv6', namespace),
+            ])
+
+    body.sort()
+    click.echo(tabulate(body, headers=headers, tablefmt='grid'))
+
 def is_mgmt_vrf_enabled(ctx):
     """Check if management VRF is enabled"""
     if ctx.invoked_subcommand is None:
@@ -1943,6 +2007,16 @@ def all(verbose):
     else:
         host_config['bgpraw'] = bgp_util.run_bgp_show_command(bgpraw_cmd, exit_on_fail=False)
         click.echo(json.dumps(output['localhost'], indent=4))
+
+
+# 'arp' subcommand ("show runningconfiguration arp")
+@runningconfiguration.command()
+@click.option('--verbose', is_flag=True, help="Enable verbose output")
+def arp(verbose):
+    """Show static ARP/ND neighbor running configuration"""
+    cmd = ['sonic-cfggen', '-d', '--var-json', 'NEIGH']
+
+    run_command(cmd, display_cmd=verbose)
 
 
 # 'acl' subcommand ("show runningconfiguration acl")

@@ -17986,8 +17986,8 @@ admin@sonic:~$ show copp configuration detailed --group queue1_group3
 ```bash
 Trap Id(s).................. neighbor_miss
 Queue....................... 1
-Trap Priority............... 1
-Trap Action................. trap
+Trap Priority................. 1
+Trap Action.................. trap
 Meter Type.................. packets
 Mode........................ sr_tcm
 CBS......................... 200
@@ -17996,3 +17996,113 @@ Yellow Action............... forward
 Green Action................ forward
 Red Action.................. drop
 ```
+
+#### Static ARP/ND Neighbor commands
+
+This sub-section explains how to configure static ARP/ND neighbors.
+
+Static neighbors are programmed into the kernel as permanent entries and are
+propagated to the ASIC through the standard neighbor synchronization path. An
+entry is applied only after the interface is ready and has a subnet-matching IP
+address configured; it is withdrawn automatically when the subnet support is
+removed (e.g. across `config interface vrf bind` flows) and re-applied when the
+support returns. The neighbor follows the VRF binding of its interface.
+
+**config arp add**
+
+This command is used to add a static ARP/ND neighbor.
+
+- Usage:
+  ```
+  config arp add <interface_name> <ip_address> <mac_address>
+  ```
+
+- Example (IPv4 static neighbor):
+  ```
+  admin@sonic:~$ sudo config arp add Vlan100 192.168.0.50 AA:BB:CC:DD:EE:FF
+  ```
+
+- Example (IPv6 static neighbor):
+  ```
+  admin@sonic:~$ sudo config arp add Vlan100 fc00::50 AA:BB:CC:DD:EE:FE
+  ```
+
+- Example (interface without any IP configured yet - the entry is applied
+  automatically once a subnet-matching IP is configured):
+  ```
+  admin@sonic:~$ sudo config arp add Vlan100 192.168.0.50 AA:BB:CC:DD:EE:FF
+  Warning: no IP is configured on Vlan100 yet; the entry will be applied automatically once a subnet-matching IP is configured
+  Static neighbor 192.168.0.50 -> AA:BB:CC:DD:EE:FF configured on Vlan100
+  ```
+
+**config arp del**
+
+This command is used to delete a static ARP/ND neighbor.
+
+- Usage:
+  ```
+  config arp del <interface_name> <ip_address>
+  ```
+
+- Example:
+  ```
+  admin@sonic:~$ sudo config arp del Vlan100 192.168.0.50
+  ```
+
+**show runningconfiguration arp**
+
+This command displays the static ARP/ND neighbor configuration (CONFIG_DB NEIGH table).
+
+- Usage:
+  ```
+  show runningconfiguration arp
+  ```
+
+**show arp / show ndp**
+
+Neighbor entries are reported with their kernel state (`REACHABLE`, `STALE`,
+`DELAY`, `PROBE`, `FAILED`, `INCOMPLETE`, `PERMANENT`) in the `Status` column,
+and the entry origin (`static`/`dynamic`) in the `Type` column.
+`sonic-clear arp` / `sonic-clear ndp` refuse to remove statically
+configured neighbors; use `config arp del` instead.
+
+**config arp-timeout**
+
+This command sets the global dynamic ARP/ND aging time (seconds), applied to
+every L3 interface via the kernel neighbor sysctls
+`net.ipv4/net.ipv6.neigh.<interface>.base_reachable_time`. Configure the
+platform default (1800 seconds on SONiC images, from
+`net.ipv4/net.ipv6.neigh.default.base_reachable_time_ms=1800000`) to restore
+the default. Statically configured neighbors are not affected.
+
+- Usage:
+  ```
+  config arp-timeout <seconds>
+  ```
+
+- Example:
+  ```
+  admin@sonic:~$ sudo config arp-timeout 300
+  ```
+
+**show arp-timeout**
+
+This command shows the global dynamic ARP/ND aging time configuration and the
+kernel effective value per L3 interface. The value is reported as `default`
+when it is not configured or equals the platform default (1800 seconds on
+SONiC images).
+
+- Usage:
+  ```
+  show arp-timeout
+  ```
+
+- Example:
+  ```
+  admin@sonic:~$ show arp-timeout
+  Global ARP/ND aging time: 300 seconds (configured)
+  Interface      Kernel v4 (s)    Kernel v6 (s)
+  ------------  ---------------  ---------------
+  Vlan1000      300              300
+  ```
+

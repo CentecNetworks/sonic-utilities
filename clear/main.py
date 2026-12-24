@@ -587,6 +587,18 @@ def pwm_buffer_pool(namespace):
 # 'arp' command ####
 #
 
+def _get_static_neigh_keys(namespace):
+    """Return the set of '<interface>|<ip>' keys configured in CONFIG_DB NEIGH table."""
+    try:
+        config_db = multi_asic.connect_config_db_for_ns(namespace or multi_asic.DEFAULT_NAMESPACE)
+        table = config_db.get_table('NEIGH') or {}
+        # get_table() returns tuple keys for multi-key tables in some
+        # swsssdk/swsscommon versions; normalize them to '<interface>|<ip>'.
+        return set("|".join(key) if isinstance(key, tuple) else key for key in table)
+    except Exception:
+        return set()
+
+
 @click.command()
 @click.argument('ipaddress', required=False)
 @click.option('--namespace',
@@ -608,6 +620,10 @@ def arp(ipaddress, namespace):
         if not err and 'dev' in out:
             outputList = out.split()
             dev = outputList[outputList.index('dev') + 1]
+            if "{}|{}".format(dev, ipaddress) in _get_static_neigh_keys(namespace):
+                click.echo("Neighbor {} on {} is statically configured; "
+                           "use 'config arp del {} {}' to remove it".format(ipaddress, dev, dev, ipaddress))
+                return
             command = cmd_prefix + ['ip', '-4', 'neigh', 'del', ipaddress, 'dev', dev]
         else:
             msg = "Neighbor {} not found".format(ipaddress)
@@ -645,6 +661,10 @@ def ndp(ipaddress, namespace):
         if not err and 'dev' in out:
             outputList = out.split()
             dev = outputList[outputList.index('dev') + 1]
+            if "{}|{}".format(dev, ipaddress) in _get_static_neigh_keys(namespace):
+                click.echo("Neighbor {} on {} is statically configured; "
+                           "use 'config arp del {} {}' to remove it".format(ipaddress, dev, dev, ipaddress))
+                return
             command = cmd_prefix + ['ip', '-6', 'neigh', 'del', ipaddress, 'dev', dev]
         else:
             msg = "Neighbor {} not found".format(ipaddress)
