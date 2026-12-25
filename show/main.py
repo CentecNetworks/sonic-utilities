@@ -504,18 +504,30 @@ def ndp(ip6address, iface, namespace, exclude_vlan, display, verbose):
         cmd += ['--exclude-vlan']
 
     run_command(cmd, display_cmd=verbose)
-
 #
 # 'arp-timeout' command ("show arp-timeout")
 #
 
+# SONiC images configure net.ipv4/net.ipv6.neigh.default.base_reachable_time_ms
+# = 1800000 (files/image_config/sysctl/90-sonic.conf), so the platform default
+# dynamic ARP/ND aging time is 1800 seconds. The live value is read from the
+# kernel below so manual sysctl changes are reflected too; this constant only
+# backs the display up when the read fails.
+ARP_TIMEOUT_PLATFORM_DEFAULT = '1800'
+
 def _read_kernel_aging_time(alias, family, namespace=None):
-    """Read the effective neigh base_reachable_time (seconds) from the kernel."""
-    cmd = ['sysctl', '-n', 'net.{0}.neigh.{1}.base_reachable_time'.format(family, alias)]
+    """Read the effective neigh base_reachable_time (seconds) from the kernel.
+
+    Uses clicommon.run_command (utilities_common.cli) rather than the module
+    level run_command wrapper: the wrapper returns a single output value under
+    return_cmd=True and exits the process in interface-alias naming mode,
+    while clicommon.run_command returns (output, rc) and never exits.
+    """
+    cmd = ['sudo', 'sysctl', '-n', 'net.{0}.neigh.{1}.base_reachable_time'.format(family, alias)]
     if namespace:
         cmd = ['sudo', 'ip', 'netns', 'exec', namespace] + cmd
     try:
-        out, _ = run_command(cmd, return_cmd=True, ignore_error=True, shell=False)
+        out = clicommon.run_command(cmd, return_cmd=True, shell=False)[0]
     except Exception:
         return '-'
     if out is None:
@@ -533,41 +545,24 @@ def _read_kernel_aging_time(alias, family, namespace=None):
               show_default=True,
               help='Namespace name or all',
               callback=multi_asic_util.multi_asic_namespace_validation_callback)
-@click.option('--verbose', is_flag=True, help="Enable verbose output")
-def arp_timeout(namespace, verbose):
-    """Show dynamic ARP/ND aging time (global configuration and effective value per interface)"""
+def arp_timeout(namespace):
+    """Show dynamic ARP/ND aging time (global configuration)"""
     config_db = ConfigDBConnector()
     config_db.connect()
 
-    # Platform default comes from the kernel 'default' neigh sysctl domain
-    # (SONiC images set base_reachable_time_ms=1800000, i.e. 1800 seconds).
-    default_timeout = _read_kernel_aging_time('default', 'ipv4', namespace)
-    default_timeout = default_timeout if default_timeout != '-' else '30'
-
     entry = config_db.get_entry('DEVICE_METADATA', 'localhost') or {}
     configured = entry.get('arp_timeout')
+
+    # Read the live platform default so manual changes to
+    # neigh.default.base_reachable_time are reflected.
+    default_timeout = _read_kernel_aging_time('default', 'ipv4', namespace)
+    if default_timeout == '-':
+        default_timeout = ARP_TIMEOUT_PLATFORM_DEFAULT
+
     if not configured or configured == default_timeout:
         click.echo("Global ARP/ND aging time: default ({} seconds)".format(default_timeout))
     else:
         click.echo("Global ARP/ND aging time: {} seconds (configured)".format(configured))
-
-    headers = ['Interface', 'Kernel v4 (s)', 'Kernel v6 (s)']
-    body = []
-
-    for table_name in ('INTERFACE', 'VLAN_INTERFACE', 'PORTCHANNEL_INTERFACE'):
-        table = config_db.get_table(table_name) or {}
-        for key, fields in table.items():
-            if isinstance(key, tuple) or '|' in key:
-                # skip ip-prefix entries, only interface level entries are L3 interfaces
-                continue
-            body.append([
-                key,
-                _read_kernel_aging_time(key, 'ipv4', namespace),
-                _read_kernel_aging_time(key, 'ipv6', namespace),
-            ])
-
-    body.sort()
-    click.echo(tabulate(body, headers=headers, tablefmt='grid'))
 
 def is_mgmt_vrf_enabled(ctx):
     """Check if management VRF is enabled"""

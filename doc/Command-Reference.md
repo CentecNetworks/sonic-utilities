@@ -18087,10 +18087,9 @@ the default. Statically configured neighbors are not affected.
 
 **show arp-timeout**
 
-This command shows the global dynamic ARP/ND aging time configuration and the
-kernel effective value per L3 interface. The value is reported as `default`
-when it is not configured or equals the platform default (1800 seconds on
-SONiC images).
+This command shows the global dynamic ARP/ND aging time configuration. The
+value is reported as `default` when it is not configured or equals the
+platform default (1800 seconds on SONiC images).
 
 - Usage:
   ```
@@ -18101,8 +18100,5 @@ SONiC images).
   ```
   admin@sonic:~$ show arp-timeout
   Global ARP/ND aging time: 300 seconds (configured)
-  Interface      Kernel v4 (s)    Kernel v6 (s)
-  ------------  ---------------  ---------------
-  Vlan1000      300              300
   ```
 
