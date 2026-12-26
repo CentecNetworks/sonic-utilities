@@ -309,6 +309,152 @@ def breakout_Ports(cm, delPorts=list(), portJson=dict(), force=False, \
             raise click.Abort()
         return
 
+# Per-key tables: keys look like <table>|<port>|<suffix>. On breakout every
+# new port gets a copy with <port> replaced, and the removed port's entries
+# are deleted. The suffix is copied unchanged and may be empty (PFC_WD).
+QOS_BREAKOUT_TABLES = ['BUFFER_QUEUE', 'BUFFER_PG', 'QUEUE', 'PFC_WD']
+# Handled outside the list above:
+# - PORT_QOS_MAP: one whole entry per port, copied to every new port with
+#   the scheduler field rebound (ifce_sch_<old> -> ifce_sch_<new>)
+# - SCHEDULER: the ifce_sch_<port> shape entry travels with that rename;
+#   empty entries are skipped instead of copied
+QOS_BREAKOUT_SNAPSHOT_FILE = '/tmp/breakout_qos_snapshot.json'
+QOS_BREAKOUT_WAIT_SECONDS = 30
+
+
+def _breakout_qos_entry_key(table, raw_key):
+    """Normalize an entry key to the full '<table>|<key>' form.
+
+    ConfigDBConnector.get_table returns multi-segment keys as tuples and
+    single-segment keys as plain strings, both without the table name."""
+    key = '|'.join(raw_key) if isinstance(raw_key, tuple) else raw_key
+    if not key.startswith(table + '|'):
+        key = '{}|{}'.format(table, key)
+    return key
+
+
+def _breakout_qos_snapshot(config_db, del_ports):
+    """Collect QoS entries of the ports being removed for breakout migration.
+
+    Covers single-port BUFFER_QUEUE/BUFFER_PG/QUEUE/PFC_WD keys, the
+    PORT_QOS_MAP entry and the SCHEDULER shape entry of each port.
+    Multi-port keys are skipped: DPB still reports them as dependencies."""
+    snapshot = {table: {} for table in QOS_BREAKOUT_TABLES}
+    snapshot['PORT_QOS_MAP'] = {}
+    snapshot['SCHEDULER'] = {}
+    del_set = set(del_ports)
+    for table in QOS_BREAKOUT_TABLES:
+        for raw_key, entry in (config_db.get_table(table) or {}).items():
+            key = _breakout_qos_entry_key(table, raw_key)
+            parts = key.split('|')
+            if len(parts) >= 2 and parts[1] in del_set:
+                snapshot[table][key] = entry or {}
+    for port in del_ports:
+        pqm = config_db.get_entry('PORT_QOS_MAP', port)
+        if pqm:
+            snapshot['PORT_QOS_MAP']['PORT_QOS_MAP|{}'.format(port)] = pqm
+        shape = config_db.get_entry('SCHEDULER', 'ifce_sch_{}'.format(port))
+        if shape:
+            snapshot['SCHEDULER']['ifce_sch_{}'.format(port)] = shape
+    return snapshot
+
+
+def _breakout_qos_wait_ports_ready(add_ports):
+    """Wait for portsorch to create the new ports before writing QoS entries.
+
+    orchagent consumes APPL_DB BUFFER/PORT entries in separate consumer
+    loops: writing the QoS entries before portsorch processes the new PORT
+    rows makes every orch report "port not found" and drop them. PortsOrch
+    registerPort publishes alias -> port_oid into the COUNTERS_DB
+    COUNTERS_PORT_NAME_MAP at port registration, so that mapping is the
+    readiness signal; the APPL/STATE DB PORT entries are not written on
+    live port creation. Returns the ports that never became ready within
+    the timeout."""
+    counters_db = SonicV2Connector(host='127.0.0.1')
+    counters_db.connect(counters_db.COUNTERS_DB)
+    pending = set(add_ports)
+    deadline = time.time() + QOS_BREAKOUT_WAIT_SECONDS
+    while pending and time.time() < deadline:
+        name_map = counters_db.get_all(counters_db.COUNTERS_DB, 'COUNTERS_PORT_NAME_MAP')
+        pending = {port for port in pending if name_map.get(port) in (None, '')}
+        if pending:
+            time.sleep(0.2)
+    return sorted(pending)
+
+
+def _breakout_qos_dump(snapshot, del_ports, add_ports):
+    """Dump the snapshot for manual recovery; best effort."""
+    try:
+        with open(QOS_BREAKOUT_SNAPSHOT_FILE, 'w') as fd:
+            json.dump({'deleted_ports': sorted(del_ports),
+                       'added_ports': sorted(add_ports),
+                       'entries': snapshot}, fd, indent=4)
+        click.echo("QoS snapshot saved to {}".format(QOS_BREAKOUT_SNAPSHOT_FILE))
+    except Exception as e:
+        click.secho("[WARNING] Failed to save QoS snapshot: {}".format(str(e)), fg='yellow')
+
+
+def _breakout_qos_delete(config_db, snapshot):
+    """Remove the collected QoS entries of the ports being removed.
+
+    PORT_QOS_MAP goes first so the shape entry loses its reference before
+    it is removed (avoids the qosorch reference-protection retry)."""
+    tables = ['PORT_QOS_MAP'] + QOS_BREAKOUT_TABLES + ['SCHEDULER']
+    for table in tables:
+        for key in snapshot[table]:
+            if table == 'SCHEDULER':
+                local_key = key
+            else:
+                local_key = key.split('|', 1)[1]
+            try:
+                config_db.set_entry(table, local_key, None)
+            except Exception as e:
+                raise Exception("Failed to remove {}|{}: {}".format(table, local_key, str(e)))
+
+
+def _breakout_qos_migrate(config_db, snapshot, del_ports, add_ports):
+    """Re-create the snapshotted QoS entries on the new port(s).
+
+    Split (one port -> several): every new port gets a copy of the removed
+    port's configuration. Merge (several -> one): the parent inherits the
+    first (naturally sorted) removed port's configuration. Shape entries are
+    renamed with the port name (ifce_sch_<old> -> ifce_sch_<new>)."""
+    errors = []
+    del_sorted = sorted(del_ports)
+    add_sorted = sorted(add_ports)
+    if not del_sorted or not add_sorted:
+        return errors
+    src = del_sorted[0]
+    src_shape = 'ifce_sch_{}'.format(src)
+    for dst in add_sorted:
+        for table in QOS_BREAKOUT_TABLES:
+            table_prefix = '{}|'.format(table)
+            for key, fvs in snapshot[table].items():
+                rest = key[len(table_prefix):]
+                port_part, sep, suffix = rest.partition('|')
+                if port_part != src:
+                    continue
+                try:
+                    config_db.set_entry(table, '{}{}'.format(dst, sep + suffix), fvs)
+                except Exception as e:
+                    errors.append('{}|{}{}{}: {}'.format(table, dst, sep, suffix, str(e)))
+        pqm = snapshot['PORT_QOS_MAP'].get('PORT_QOS_MAP|{}'.format(src))
+        if pqm is None:
+            continue
+        entry = dict(pqm)
+        if entry.get('scheduler') == src_shape and src_shape in snapshot['SCHEDULER']:
+            dst_shape = 'ifce_sch_{}'.format(dst)
+            entry['scheduler'] = dst_shape
+            try:
+                config_db.set_entry('SCHEDULER', dst_shape, snapshot['SCHEDULER'][src_shape])
+            except Exception as e:
+                errors.append('SCHEDULER|{}: {}'.format(dst_shape, str(e)))
+        try:
+            config_db.set_entry('PORT_QOS_MAP', dst, entry)
+        except Exception as e:
+            errors.append('PORT_QOS_MAP|{}: {}'.format(dst, str(e)))
+    return errors
+
 #
 # Helper functions
 #
@@ -5937,10 +6083,12 @@ def advertised_types(ctx, interface_name, interface_type_list, verbose):
 @click.argument('mode', required=True, type=click.STRING, shell_complete=_get_breakout_options)
 @click.option('-f', '--force-remove-dependencies', is_flag=True,  help='Clear all dependencies internally first.')
 @click.option('-l', '--load-predefined-config', is_flag=True,  help='load predefied user configuration (alias, lanes, speed etc) first.')
+@click.option('--no-qos-migrate', 'no_qos_migrate', is_flag=True, default=False,
+              help='Skip QoS configuration migration (BUFFER_PG/BUFFER_QUEUE/PORT_QOS_MAP/shape) on breakout.')
 @click.option('-y', '--yes', is_flag=True, callback=_abort_if_false, expose_value=False, prompt='Do you want to Breakout the port, continue?')
 @click.option('-v', '--verbose', is_flag=True, help="Enable verbose output")
 @click.pass_context
-def breakout(ctx, interface_name, mode, verbose, force_remove_dependencies, load_predefined_config):
+def breakout(ctx, interface_name, mode, verbose, force_remove_dependencies, load_predefined_config, no_qos_migrate):
     """ Set interface breakout mode """
     breakout_cfg_file = device_info.get_path_to_port_config_file()
 
@@ -5997,6 +6145,21 @@ def breakout(ctx, interface_name, mode, verbose, force_remove_dependencies, load
             click.secho("[ERROR] Interface name {} is invalid".format(intf))
             raise click.Abort()
 
+    # QoS migration (BUFFER_PG/BUFFER_QUEUE/PORT_QOS_MAP + shape rename),
+    # skipped with --no-qos-migrate. Snapshot runs before DPB deletes the
+    # old ports; our own tables are removed here so DPB only sees the
+    # remaining (unrelated) dependencies.
+    qos_migrate = not no_qos_migrate
+    qos_snapshot = None
+    if qos_migrate:
+        try:
+            qos_snapshot = _breakout_qos_snapshot(ctx.obj['config_db'], del_intf_dict.keys())
+            _breakout_qos_dump(qos_snapshot, del_intf_dict.keys(), add_intf_dict.keys())
+            _breakout_qos_delete(ctx.obj['config_db'], qos_snapshot)
+        except Exception as e:
+            click.secho("[ERROR] QoS migration snapshot failed: {}".format(str(e)), fg='red')
+            raise click.Abort()
+
     port_dict = {}
     for intf in add_intf_dict:
         if intf in add_ports:
@@ -6032,6 +6195,23 @@ def breakout(ctx, interface_name, mode, verbose, force_remove_dependencies, load
             config_db.set_entry("BREAKOUT_CFG", interface_name, {'brkout_mode': target_brkout_mode})
         except ValueError as e:
             ctx.fail("Invalid ConfigDB. Error: {}".format(e))
+        if qos_migrate and qos_snapshot is not None:
+            # portsorch creates the new ports asynchronously; writing the QoS
+            # entries before it processes the new PORT rows makes every orch
+            # report "port not found" and drop them
+            missing = _breakout_qos_wait_ports_ready(add_intf_dict.keys())
+            if missing:
+                click.secho("[WARNING] Ports {} did not become ready within {}s; "
+                            "QoS migration may be incomplete".format(', '.join(missing),
+                                                                     QOS_BREAKOUT_WAIT_SECONDS), fg='yellow')
+            errors = _breakout_qos_migrate(ctx.obj['config_db'], qos_snapshot,
+                                           del_intf_dict.keys(), add_intf_dict.keys())
+            if errors:
+                click.secho("[ERROR] QoS migration failed for the entries below; breakout is "
+                            "already done. Restore manually from {}:".format(QOS_BREAKOUT_SNAPSHOT_FILE), fg='red')
+                for err in errors:
+                    click.secho("  {}".format(err), fg='red')
+                sys.exit(1)
         click.secho("Breakout process got successfully completed."
                     .format(interface_name), fg="cyan", underline=True)
         click.echo("Please note loaded setting will be lost after system reboot. To preserve setting, run `config save`.")
