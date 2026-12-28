@@ -64,6 +64,17 @@ def switchport_mode(db, type, port):
             ctx.fail("Remove IP from {} to change mode!".format(port))
 
         if not mode_exists_status:
+            # [CENTEC] local policy addition, deviation from upstream master:
+            # a port/portchannel without a configured mode is only allowed to
+            # take the mode matching its existing VLAN membership type.
+            if type == "access" and clicommon.interface_is_tagged_member(db.cfgdb, port):
+                ctx.fail(
+                    "{} have tagged member(s).\nRemove "
+                    "tagged member(s) from {} to switch to {} mode".format(port, port, type))
+            if type == "trunk" and clicommon.interface_is_untagged_member(db.cfgdb, port):
+                ctx.fail(
+                    "{} have untagged member(s).\nRemove "
+                    "untagged member(s) from {} to switch to {} mode".format(port, port, type))
             port_data["mode"] = type
             if is_port:
                 db.cfgdb.set_entry("PORT", port, port_data)
@@ -84,7 +95,13 @@ def switchport_mode(db, type, port):
                 ctx.fail("{} is already in {} mode".format(port, type))
             else:
                 if existing_mode == "access" and type == "trunk":
-                    pass
+                    # [CENTEC] local policy addition, deviation from upstream
+                    # master (upstream passes here): block switching to trunk
+                    # while untagged member(s) are still configured.
+                    if clicommon.interface_is_untagged_member(db.cfgdb, port):
+                        ctx.fail(
+                            "{} is in {} mode and have untagged member(s).\nRemove "
+                            "untagged member(s) from {} to switch to {} mode".format(port, existing_mode, port, type))
                 if existing_mode == "trunk" and type == "access":
                     if clicommon.interface_is_tagged_member(db.cfgdb, port):
                         ctx.fail(
