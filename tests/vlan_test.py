@@ -1299,6 +1299,20 @@ class TestVlan(object):
         assert result.exit_code != 0
         assert "Ethernet20 is in access mode! Tagged Members cannot be added" in result.output
 
+        # configure Ethernet20 from access to trunk mode; should fail while untagged member exists
+        result = runner.invoke(config.config.commands["switchport"].commands["mode"], ["trunk", "Ethernet20"], obj=db)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code != 0
+        assert "Ethernet20 is in access mode and have untagged member(s).\nRemove untagged member(s) from Ethernet20 to switch to trunk mode" in result.output
+
+        # remove Ethernet20 from vlan 1001
+        result = runner.invoke(config.config.commands["vlan"].commands["member"].commands["del"],
+                               ["1001", "Ethernet20"], obj=db)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code == 0
+
         # configure Ethernet20 from access to trunk mode
         result = runner.invoke(config.config.commands["switchport"].commands["mode"], ["trunk", "Ethernet20"], obj=db)
         print(result.exit_code)
@@ -1306,9 +1320,17 @@ class TestVlan(object):
         assert result.exit_code == 0
         assert "Ethernet20 switched to trunk mode" in result.output
 
-        # add Ethernet20 to vlan 1001 as tagged member
+        # add Ethernet20 to vlan 1000 as tagged member
         result = runner.invoke(config.config.commands["vlan"].commands["member"].commands["add"],
                                ["1000", "Ethernet20"], obj=db)
+        print(result.exit_code)
+        print(result.output)
+        traceback.print_tb(result.exc_info[2])
+        assert result.exit_code == 0
+
+        # add Ethernet20 back to vlan 1001 as untagged member
+        result = runner.invoke(config.config.commands["vlan"].commands["member"].commands["add"],
+                               ["1001", "Ethernet20", "--untagged"], obj=db)
         print(result.exit_code)
         print(result.output)
         traceback.print_tb(result.exc_info[2])
