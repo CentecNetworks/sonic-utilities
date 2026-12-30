@@ -1047,7 +1047,8 @@ def get_interface_operational_status(state_db, interface_name):
     """
     port_data = state_db.get_all(state_db.STATE_DB, f"PORT_TABLE|{interface_name}")
     if port_data:
-        status = port_data.get('netdev_oper_status', '')
+        # Prefer orchagent-reported oper_status (gating-aware); netdev carrier is the fallback.
+        status = port_data.get('oper_status', '') or port_data.get('netdev_oper_status', '')
         if status:
             return "UP" if status.lower() == "up" else "DOWN"
 

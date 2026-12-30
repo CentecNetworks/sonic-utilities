@@ -62,6 +62,7 @@ PORT_OPTICS_TYPE = "type"
 # operators cannot tell which feature drove the port down.
 MONITOR_LINK_GROUP_MEMBER_TABLE_PREFIX = "MONITOR_LINK_GROUP_MEMBER|"
 PORT_ADMIN_STATUS_ERROR_DOWN_MLG = "error-down (mlg)"
+PORT_ADMIN_STATUS_HEADER = "Admin"
 PORT_PFC_ASYM_STATUS = "pfc_asym"
 PORT_AUTONEG = 'autoneg'
 PORT_ADV_SPEEDS = 'adv_speeds'
@@ -79,10 +80,23 @@ VLAN_SUB_INTERFACE_TYPE = "802.1q-encapsulation"
 
 SUB_PORT = "subport"
 
+def _normalize_admin_status_for_json(table, header_desc):
+    """Fold the tabular-only "error-down (mlg)" marker back to "down" for -j output."""
+    if PORT_ADMIN_STATUS_HEADER not in header_desc:
+        return table
+    idx = header_desc.index(PORT_ADMIN_STATUS_HEADER)
+    normalized = []
+    for row in table:
+        if len(row) > idx and row[idx] == PORT_ADMIN_STATUS_ERROR_DOWN_MLG:
+            row = tuple("down" if i == idx else value for i, value in enumerate(row))
+        normalized.append(row)
+    return normalized
+
+
 def display_table(table, header_desc, use_json=False):
     sorted_table = natsorted(table)
     if use_json:
-        print(table_as_json(sorted_table, header_desc))
+        print(table_as_json(_normalize_admin_status_for_json(sorted_table, header_desc), header_desc))
     else:
         print(tabulate(sorted_table, header_desc, tablefmt="simple", stralign='right'))
 
@@ -223,7 +237,9 @@ def _is_held_down_by_monitor_link_group(db, intf_name):
     False.
 
     `db` is the multi-DB SonicV2Connector handle that the surrounding readers
-    use (it exposes both APPL_DB and STATE_DB attributes); we read STATE_DB.
+    use (it exposes APPL_DB, STATE_DB and CONFIG_DB attributes).
+
+    User intent wins: CONFIG_DB admin_status=down renders as plain "down", not MLG.
 
     See cfgmgr/monitorlinkgroupmgr.cpp::writeMonitorLinkGroupMemberStateToDb
     for the producer side -- single source of truth, so this stays consistent
@@ -231,6 +247,13 @@ def _is_held_down_by_monitor_link_group(db, intf_name):
     """
     if db is None:
         return False
+    config_db_name = getattr(db, "CONFIG_DB", None)
+    if config_db_name is not None:
+        config_admin = db.get(config_db_name, "PORT|" + intf_name, "admin_status")
+        if config_admin is None:
+            config_admin = db.get(config_db_name, "PORTCHANNEL|" + intf_name, "admin_status")
+        if config_admin == "down":
+            return False
     full_table_id = MONITOR_LINK_GROUP_MEMBER_TABLE_PREFIX + intf_name
     state = db.get(db.STATE_DB, full_table_id, "state")
     # Missing key, missing field, or healthy group: not held down.

@@ -103,6 +103,7 @@ class TestMonitorLink:
         assert "Monitored Up:" in result.output
         assert "Min-monitored-links:" in result.output
         assert "Link-up-delay:" in result.output
+        assert "Member propagation:" in result.output
 
     def test_show_monitor_link_specific_group(self):
         """Test showing a specific monitor link group"""
@@ -166,7 +167,12 @@ class TestMonitorLink:
         assert "managed" in result.output
 
     def test_managed_reason_display(self):
-        """Test that managed-link down reasons are displayed"""
+        """Test that managed-link down reasons are displayed. The fixture
+        port is oper down with an MLG force_down member row and no admin
+        intent: MLG suppression is the cause and the oper down is its
+        necessary result, so the row is attributed to MLG; the pure
+        'Oper down' case (oper down with no MLG suppression) is covered by
+        TestMonitorLinkAdminDownAttribution."""
         runner = CliRunner()
         db = Db()
 
@@ -243,12 +249,50 @@ class TestMonitorLink:
 
             assert result.exit_code == 0
             assert "Monitor Link Group: empty_group" in result.output
-            assert "No description" in result.output
+            # Empty description falls back to the group name
+            assert "Description:           empty_group" in result.output
             assert "Min-monitored-links:   1" in result.output  # Default value
             assert "Link-up-delay:         0 seconds" in result.output  # Default value
+            # Legacy rows without the field render the default (enabled)
+            assert "Member propagation:    enabled" in result.output
         finally:
             # Restore original file
             shutil.move(backup_file, state_db_file)
+
+    def test_member_propagation_disabled_display(self):
+        """Nit-a: member-propagation=false renders as disabled."""
+        import json
+        import shutil
+        import tempfile
+
+        prop_data = {
+            'MONITOR_LINK_GROUP_STATE|prop_group': {
+                'state': 'up',
+                'description': 'Propagation disabled group',
+                'monitored-links': 'Ethernet1',
+                'managed-links': 'Ethernet4',
+                'link_up_threshold': '1',
+                'link_up_delay': '0',
+                'member-propagation': 'false'
+            }
+        }
+        tmpdir = tempfile.mkdtemp()
+        with open(os.path.join(tmpdir, 'state_db.json'), 'w') as f:
+            json.dump(prop_data, f)
+
+        try:
+            dbconnector.dedicated_dbs['STATE_DB'] = os.path.join(tmpdir, 'state_db')
+
+            runner = CliRunner()
+            db = Db()
+            result = runner.invoke(show.cli.commands["monitor-link-group"], ["prop_group"], obj=db)
+
+            assert result.exit_code == 0
+            assert "Member propagation:    disabled" in result.output
+        finally:
+            if 'STATE_DB' in dbconnector.dedicated_dbs:
+                del dbconnector.dedicated_dbs['STATE_DB']
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 class TestMonitorLinkFunctions:
@@ -284,6 +328,8 @@ class TestMonitorLinkFunctions:
         assert critical_group['description'] == 'Critical monitored and managed link monitoring group'
         assert critical_group['min_monitored_links'] == '2'
         assert critical_group['linkup_delay'] == '10'
+        # Legacy STATE rows without the field default to propagation enabled
+        assert critical_group['member_propagation'] == 'true'
         assert len(critical_group['interfaces']) == 3
 
         # Check interfaces
@@ -433,7 +479,8 @@ class TestMonitorLinkEdgeCases:
 
             assert result.exit_code == 0
             assert "Monitor Link Group: minimal_group" in result.output
-            assert "No description" in result.output
+            # Empty description falls back to the group name
+            assert "Description:           minimal_group" in result.output
         finally:
             # Restore original file
             shutil.move(backup_file, state_db_file)
@@ -595,3 +642,361 @@ class TestMonitorLinkTransitionTracking:
             if 'STATE_DB' in dbconnector.dedicated_dbs:
                 del dbconnector.dedicated_dbs['STATE_DB']
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestMonitorLinkBgpNeighbors:
+    """Mixed monitored-links + monitored-bgp-neighbors rendering: bgp-peer
+    type label, raw session-state reason, split Monitored Up suffix,
+    table-width rule and numeric member ordering."""
+
+    @classmethod
+    def setup_class(cls):
+        os.environ['UTILITIES_UNIT_TESTING'] = "1"
+
+    @classmethod
+    def teardown_class(cls):
+        os.environ['UTILITIES_UNIT_TESTING'] = "0"
+
+    # mixed_group: 2 links up, 1 of 2 peers Established -> 3/4 with suffix;
+    # order_group: pure-interface group, Ethernet9/Ethernet10 expose natsort.
+    MIXED_DATA = {
+        'MONITOR_LINK_GROUP_STATE|mixed_group': {
+            'state': 'down',
+            'description': 'Mixed links and BGP neighbors',
+            'monitored-links': 'Ethernet64,Ethernet72',
+            'monitored-bgp-neighbors': '10.0.0.2,10.0.0.10',
+            'managed-links': 'Ethernet80',
+            'link_up_threshold': '4',
+            'link_up_delay': '0',
+            'total_transitions': '2'
+        },
+        'MONITOR_LINK_GROUP_STATE|order_group': {
+            'state': 'up',
+            'description': 'Numeric ordering check',
+            'monitored-links': 'Ethernet9,Ethernet10',
+            'link_up_threshold': '2',
+            'link_up_delay': '0'
+        },
+        'PORT_TABLE|Ethernet64': {'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet72': {'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet80': {'netdev_oper_status': 'down', 'state': 'down'},
+        'PORT_TABLE|Ethernet9': {'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet10': {'netdev_oper_status': 'up', 'state': 'ok'},
+        'NEIGH_STATE_TABLE|10.0.0.2': {'state': 'Established', 'peerType': 'e-BGP'},
+        'NEIGH_STATE_TABLE|10.0.0.10': {'state': 'Idle', 'peerType': 'e-BGP'},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet80': {
+            'state': 'force_down', 'down_due_to': 'mixed_group'}
+    }
+
+    def _invoke_with_data(self, group=None, data=None):
+        """Render with a per-test temp state_db so parallel runs don't collide."""
+        import json
+        import shutil
+        import tempfile
+
+        tmpdir = tempfile.mkdtemp()
+        with open(os.path.join(tmpdir, 'state_db.json'), 'w') as f:
+            json.dump(data if data is not None else self.MIXED_DATA, f)
+
+        try:
+            dbconnector.dedicated_dbs['STATE_DB'] = os.path.join(tmpdir, 'state_db')
+
+            runner = CliRunner()
+            db = Db()
+            args = [group] if group else []
+            return runner.invoke(show.cli.commands["monitor-link-group"], args, obj=db)
+        finally:
+            if 'STATE_DB' in dbconnector.dedicated_dbs:
+                del dbconnector.dedicated_dbs['STATE_DB']
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_bgp_peer_rows_use_bgp_peer_label_and_raw_state(self):
+        """Peer ROWS show the compact bgp-peer type and the raw session state;
+        the per-row criterion parenthetical is gone. The Total Interfaces
+        summary line keeps the long monitored-bgp-neighbors wording on
+        purpose: it names the --monitored-bgp-neighbors CONFIG_DB field, so
+        this assertion deliberately covers only the table region."""
+        result = self._invoke_with_data('mixed_group')
+        assert result.exit_code == 0
+        lines = result.output.split('\n')
+        table_start = next(i for i, l in enumerate(lines) if l == 'Interfaces:')
+        table_region = '\n'.join(lines[table_start + 1:])
+        assert "bgp-peer" in table_region
+        assert "monitored-bgp-neighbor" not in table_region
+        assert "Established required" not in result.output
+        assert "Idle" in result.output
+        assert "Established" in result.output
+
+    def test_monitored_up_split_suffix_on_mixed_group(self):
+        """Monitored Up carries (links X/Y, bgp M/N) when neighbors are set."""
+        result = self._invoke_with_data('mixed_group')
+        assert result.exit_code == 0
+        # 2 links up, 1 of 2 peers Established
+        assert "Monitored Up:          3/4 (links 2/2, bgp 1/2)" in result.output
+
+    def test_bgp_legend_line_removed(self):
+        """The up-criterion legend is gone entirely: the Reason column's bare
+        state (Established/Idle/N/A) is self-explanatory."""
+        result = self._invoke_with_data('mixed_group')
+        assert result.exit_code == 0
+        assert "BGP peer up criterion" not in result.output
+
+    def test_missing_peer_entry_shows_na(self):
+        """A peer without a NEIGH_STATE_TABLE entry fail-safes DOWN as N/A."""
+        data = {k: v for k, v in self.MIXED_DATA.items()
+                if k != 'NEIGH_STATE_TABLE|10.0.0.10'}
+        result = self._invoke_with_data('mixed_group', data=data)
+        assert result.exit_code == 0
+        assert "N/A" in result.output
+
+    def test_pure_group_has_no_suffix_or_legend(self):
+        """Groups without BGP neighbors keep the legacy Monitored Up line;
+        no legend exists anywhere anymore."""
+        result = self._invoke_with_data('order_group')
+        assert result.exit_code == 0
+        assert "Monitored Up:          2/2" in result.output
+        assert "(links" not in result.output
+        assert "BGP peer up criterion" not in result.output
+
+    def test_numeric_member_ordering(self):
+        """Members sort numerically: Ethernet9 < Ethernet10 and
+        10.0.0.2 < 10.0.0.10 (plain string compare gets both wrong)."""
+        mixed_result = self._invoke_with_data('mixed_group')
+        assert mixed_result.exit_code == 0
+        lines = mixed_result.output.split('\n')
+        peer2 = next(i for i, l in enumerate(lines) if l.startswith('10.0.0.2 '))
+        peer10 = next(i for i, l in enumerate(lines) if l.startswith('10.0.0.10 '))
+        assert peer2 < peer10
+
+        order_result = self._invoke_with_data('order_group')
+        assert order_result.exit_code == 0
+        lines = order_result.output.split('\n')
+        eth9 = next(i for i, l in enumerate(lines) if l.startswith('Ethernet9 '))
+        eth10 = next(i for i, l in enumerate(lines) if l.startswith('Ethernet10 '))
+        assert eth9 < eth10
+
+
+class TestMonitorLinkAdminDownAttribution:
+    """Reason attribution priority matrix (first hit wins, single reason):
+
+    managed rows:
+      1. CONFIG_DB admin_status=down -> DOWN / Admin down
+      2. oper down                   -> DOWN / Oper down
+      3. MLG force_down              -> DOWN / Down due to group
+      4. otherwise                   -> UP (effective state), no reason
+
+    monitored rows:
+      1. CONFIG_DB admin_status=down -> DOWN / Admin down
+      2. oper down                   -> DOWN / Oper down
+      3. otherwise                   -> operational status, no reason
+
+    Owner feedback: a port actually admin-down rendered with no reason when
+    the monitored side was up, and a user shutdown was attributed to MLG
+    when the group went down."""
+
+    @classmethod
+    def setup_class(cls):
+        os.environ['UTILITIES_UNIT_TESTING'] = "1"
+
+    @classmethod
+    def teardown_class(cls):
+        os.environ['UTILITIES_UNIT_TESTING'] = "0"
+
+    # matrix: row -> (type, oper, admin, MLG)
+    ADMIN_DATA = {
+        'MONITOR_LINK_GROUP_STATE|mlg1': {
+            'state': 'up',
+            'description': 'Attribution priority matrix',
+            'monitored-links': 'Ethernet64,Ethernet8',
+            'managed-links': 'Ethernet80,Ethernet4,Ethernet68,Ethernet44,Ethernet52',
+            'link_up_threshold': '1',
+            'link_up_delay': '0',
+            'member-propagation': 'true'
+        },
+        'MONITOR_LINK_GROUP_STATE|mlg_down': {
+            'state': 'down',
+            'description': 'Down group with admin-down managed PC',
+            'monitored-links': 'PortChannel2',
+            'managed-links': 'PortChannel10',
+            'link_up_threshold': '1',
+            'link_up_delay': '0',
+            'member-propagation': 'true'
+        },
+        'PORT_TABLE|Ethernet64': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet8': {'oper_status': 'down', 'netdev_oper_status': 'down', 'state': 'ok'},
+        'PORT_TABLE|Ethernet80': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet4': {'oper_status': 'down', 'netdev_oper_status': 'down', 'state': 'ok'},
+        'PORT_TABLE|Ethernet68': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet44': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'LAG_TABLE|PortChannel2': {'oper_status': 'up', 'state': 'ok'},
+        'LAG_TABLE|PortChannel10': {'oper_status': 'up', 'state': 'ok'},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet80': {'state': 'allow_up', 'down_due_to': ''},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet4': {'state': 'force_down', 'down_due_to': 'mlg1'},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet68': {'state': 'force_down', 'down_due_to': 'mlg1'},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet44': {'state': 'allow_up', 'down_due_to': ''},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet52': {'state': 'allow_up', 'down_due_to': ''},
+        'PORT_TABLE|Ethernet52': {'oper_status': 'down', 'netdev_oper_status': 'down', 'state': 'ok'},
+        'MONITOR_LINK_GROUP_MEMBER|PortChannel10': {'state': 'force_down', 'down_due_to': 'mlg_down'},
+    }
+
+    # admin intent: Ethernet64/Ethernet80 (PORT) and PortChannel10
+    # (PORTCHANNEL) are user shutdowns; the rest have none
+    # CONFIG_DB mock files store flat 'TABLE|key' keys (see
+    # tests/mock_tables/config_db.json), not nested per-table dicts
+    ADMIN_CONFIG = {
+        'PORT|Ethernet64': {'admin_status': 'down'},
+        'PORT|Ethernet80': {'admin_status': 'down'},
+        'PORTCHANNEL|PortChannel10': {'admin_status': 'down'},
+        'PORTCHANNEL|PortChannel2': {'admin_status': 'up'},
+    }
+
+    # pure MLG: no admin intent anywhere, group down forces the managed row
+    NO_ADMIN_DATA = {
+        'MONITOR_LINK_GROUP_STATE|mlg_down': {
+            'state': 'down',
+            'description': 'Pure MLG force-down group',
+            'monitored-links': 'Ethernet64',
+            'managed-links': 'Ethernet80',
+            'link_up_threshold': '1',
+            'link_up_delay': '0',
+            'member-propagation': 'true'
+        },
+        'PORT_TABLE|Ethernet64': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'PORT_TABLE|Ethernet80': {'oper_status': 'up', 'netdev_oper_status': 'up', 'state': 'ok'},
+        'MONITOR_LINK_GROUP_MEMBER|Ethernet80': {
+            'state': 'force_down', 'down_due_to': 'mlg_down'}
+    }
+
+    def _invoke_with_data(self, group=None, data=None, config_data=None):
+        """Render with per-test temp STATE (and optional CONFIG) DBs so
+        parallel runs don't collide."""
+        import json
+        import shutil
+        import tempfile
+
+        tmpdir = tempfile.mkdtemp()
+        with open(os.path.join(tmpdir, 'state_db.json'), 'w') as f:
+            json.dump(data if data is not None else self.ADMIN_DATA, f)
+        if config_data is not None:
+            with open(os.path.join(tmpdir, 'config_db.json'), 'w') as f:
+                json.dump(config_data, f)
+            dbconnector.dedicated_dbs['CONFIG_DB'] = os.path.join(tmpdir, 'config_db')
+
+        try:
+            dbconnector.dedicated_dbs['STATE_DB'] = os.path.join(tmpdir, 'state_db')
+
+            runner = CliRunner()
+            db = Db()
+            args = [group] if group else []
+            return runner.invoke(show.cli.commands["monitor-link-group"], args, obj=db)
+        finally:
+            for name in ('STATE_DB', 'CONFIG_DB'):
+                if name in dbconnector.dedicated_dbs:
+                    del dbconnector.dedicated_dbs[name]
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _row(self, output, interface):
+        for line in output.split('\n'):
+            if line.startswith(interface + ' '):
+                return line
+        return ''
+
+    def test_managed_admin_down_wins_over_mlg_force_down(self):
+        """Managed PC, admin down + oper up + MLG force_down: 'Admin down'
+        wins over 'Down due to group' (PORTCHANNEL admin_status path)."""
+        result = self._invoke_with_data('mlg_down', config_data=self.ADMIN_CONFIG)
+        assert result.exit_code == 0
+        row = self._row(result.output, 'PortChannel10')
+        assert 'DOWN' in row
+        assert 'Admin down' in row
+        assert 'Down due to group' not in row
+
+    def test_managed_admin_down_without_mlg_force(self):
+        """Managed port, admin down + oper up + allow_up: DOWN / 'Admin down'
+        (previously rendered with no reason while the port was down)."""
+        result = self._invoke_with_data('mlg1', config_data=self.ADMIN_CONFIG)
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet80')
+        assert 'DOWN' in row
+        assert 'Admin down' in row
+
+    def test_managed_mlg_suppression_wins_over_oper_down(self):
+        """Managed port, oper down + MLG force_down, no admin intent: the
+        MLG suppression is the cause and the oper down is its necessary
+        result, so the row is attributed to the group, not to the link."""
+        result = self._invoke_with_data('mlg1')
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet4')
+        assert 'DOWN' in row
+        assert 'Down due to group mlg1' in row
+        assert 'Oper down' not in row
+
+    def test_managed_oper_down_without_mlg(self):
+        """Managed port, oper down with the group up (allow_up, no MLG
+        suppression, no admin intent): a genuine link break renders DOWN /
+        'Oper down'."""
+        result = self._invoke_with_data('mlg1')
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet52')
+        assert 'DOWN' in row
+        assert 'Oper down' in row
+        assert 'Down due to group' not in row
+        assert 'Admin down' not in row
+
+    def test_managed_force_down_pure_mlg_regression(self):
+        """Managed port, oper up + MLG force_down, no admin intent: the
+        legacy 'Down due to group' attribution is unchanged."""
+        result = self._invoke_with_data('mlg1')
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet68')
+        assert 'DOWN' in row
+        assert 'Down due to group mlg1' in row
+        assert 'Admin down' not in row
+        assert 'Oper down' not in row
+
+    def test_managed_effective_up_regression(self):
+        """Managed port with nothing down renders UP with no reason."""
+        result = self._invoke_with_data('mlg1')
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet44')
+        assert 'UP' in row
+        assert 'Admin down' not in row
+        assert 'Oper down' not in row
+
+    def test_monitored_admin_down_attributed(self):
+        """Monitored port, admin down + oper up: DOWN / 'Admin down'
+        (previously rendered UP with no reason)."""
+        result = self._invoke_with_data('mlg1', config_data=self.ADMIN_CONFIG)
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet64')
+        assert 'DOWN' in row
+        assert 'Admin down' in row
+
+    def test_monitored_oper_down_attributed(self):
+        """Monitored port, oper down, no admin intent: DOWN / 'Oper down'
+        (previously DOWN with no reason)."""
+        result = self._invoke_with_data('mlg1')
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet8')
+        assert 'DOWN' in row
+        assert 'Oper down' in row
+
+    def test_monitored_portchannel_no_admin_down_regression(self):
+        """Monitored PortChannel without admin intent keeps the legacy
+        operational-status view and empty reason."""
+        result = self._invoke_with_data('mlg_down', config_data=self.ADMIN_CONFIG)
+        assert result.exit_code == 0
+        row = self._row(result.output, 'PortChannel2')
+        assert 'UP' in row
+        assert 'Admin down' not in row
+
+    def test_pure_mlg_group_unchanged(self):
+        """No admin intent and oper up everywhere: the managed force_down row
+        keeps the legacy 'Down due to group' attribution."""
+        result = self._invoke_with_data('mlg_down', data=self.NO_ADMIN_DATA)
+        assert result.exit_code == 0
+        row = self._row(result.output, 'Ethernet80')
+        assert 'DOWN' in row
+        assert 'Down due to group mlg_down' in row
+        assert 'Admin down' not in result.output
+        assert 'Oper down' not in result.output

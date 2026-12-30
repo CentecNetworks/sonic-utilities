@@ -78,6 +78,7 @@ from . import stp
 from . import evpn_mh
 from . import llr
 from . import lldp
+from . import monitor_link
 
 # mock masic APIs for unit test
 try:
@@ -2155,6 +2156,7 @@ if hft_common.is_supported_platform():
     config.add_command(hft.hft)
 config.add_command(kdump.kdump)
 config.add_command(kube.kubernetes)
+config.add_command(monitor_link.monitor_link_group)
 config.add_command(muxcable.muxcable)
 config.add_command(nat.nat)
 config.add_command(vlan.vlan)

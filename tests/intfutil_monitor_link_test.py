@@ -121,6 +121,31 @@ def test_held_down_returns_true_when_state_is_force_down():
     assert _intfutil._is_held_down_by_monitor_link_group(db, "Ethernet0") is True
 
 
+def test_held_down_returns_false_when_user_configured_shutdown():
+    """CONFIG_DB admin_status=down is the operator's intent, so MLG is not blamed."""
+    db = _MockDb(
+        {
+            "CONFIG_DB": {"PORT|Ethernet0": {"admin_status": "down"}},
+            "STATE_DB": {
+                "MONITOR_LINK_GROUP_MEMBER|Ethernet0": {"state": "force_down"}
+            },
+        }
+    )
+    assert _intfutil._is_held_down_by_monitor_link_group(db, "Ethernet0") is False
+
+
+def test_held_down_returns_false_when_portchannel_user_configured_shutdown():
+    db = _MockDb(
+        {
+            "CONFIG_DB": {"PORTCHANNEL|PortChannel100": {"admin_status": "down"}},
+            "STATE_DB": {
+                "MONITOR_LINK_GROUP_MEMBER|PortChannel100": {"state": "force_down"}
+            },
+        }
+    )
+    assert _intfutil._is_held_down_by_monitor_link_group(db, "PortChannel100") is False
+
+
 # ---------------------------------------------------------------------------
 # appl_db_port_status_get
 # ---------------------------------------------------------------------------
