@@ -299,6 +299,53 @@ class TestPortChannel(object):
         assert result.exit_code != 0
         assert "PortChannel1001 has vlan Vlan4000 configured, remove vlan membership to proceed" in result.output
 
+    def test_delete_portchannel_which_has_ip_address(self):
+        runner = CliRunner()
+        db = Db()
+        obj = {'db':db.cfgdb}
+
+        # try to delete the portchannel which has ip address configured
+        result = runner.invoke(config.config.commands["portchannel"].commands["del"], ["PortChannel0001"], obj=obj)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code != 0
+        assert "PortChannel0001 can not be removed, First remove IP addresses assigned to this PortChannel" in result.output
+        assert db.cfgdb.get_entry("PORTCHANNEL", "PortChannel0001") is not None
+
+    def test_delete_portchannel_which_has_no_ip_address(self):
+        runner = CliRunner()
+        db = Db()
+        obj = {'db':db.cfgdb}
+
+        # a portchannel without ip address can be deleted
+        result = runner.invoke(config.config.commands["portchannel"].commands["add"], ["PortChannel10"], obj=obj)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code == 0
+        result = runner.invoke(config.config.commands["portchannel"].commands["del"], ["PortChannel10"], obj=obj)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code == 0
+
+    def test_delete_portchannel_which_has_vrf_binding_only(self):
+        runner = CliRunner()
+        db = Db()
+        obj = {'db':db.cfgdb}
+
+        # a VRF binding leaves a PORTCHANNEL_INTERFACE entry without any IP
+        # address; deleting the portchannel must be rejected
+        result = runner.invoke(config.config.commands["portchannel"].commands["add"], ["PortChannel0011"], obj=obj)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code == 0
+        db.cfgdb.set_entry("PORTCHANNEL_INTERFACE", "PortChannel0011", {"vrf_name": "Vrf_red"})
+        result = runner.invoke(config.config.commands["portchannel"].commands["del"], ["PortChannel0011"], obj=obj)
+        print(result.exit_code)
+        print(result.output)
+        assert result.exit_code != 0
+        assert "PortChannel0011 can not be removed. First remove the VRF binding / interface configuration assigned to this PortChannel." in result.output
+        assert db.cfgdb.get_entry("PORTCHANNEL", "PortChannel0011") is not None
+
     def test_get_invalid_portchannel_retry_count(self):
         runner = CliRunner()
         db = Db()

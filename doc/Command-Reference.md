@@ -11454,6 +11454,8 @@ Command takes two optional arguements given below.
 
 A port channel can be deleted only if it does not have any members or the members are already deleted. When a user tries to delete a port channel and the port channel still has one or more members that exist, the deletion of port channel is blocked.
 
+A port channel with IP addresses or a VRF binding configured must have those interface configurations removed before it can be deleted; otherwise the deletion of port channel is blocked.
+
 - Usage:
   ```
   config portchannel (add | del) <portchannel_name> [--min-links <num_min_links>] [--fallback (true | false)  [--fast-rate (true | false)]
