@@ -763,6 +763,26 @@ def is_portchannel_present_in_db(db, portchannel_name):
         return True
     return False
 
+def get_portchannel_interface_entries(db, portchannel_name):
+    """Collect the PORTCHANNEL_INTERFACE entries of a Portchannel
+
+    Returns a tuple (ip_entries, other_entries):
+    - ip_entries: tuple keys with an IP prefix as second element
+      (e.g. ('PortChannel0001', '10.0.0.56/31'))
+    - other_entries: the remaining entries of this portchannel, such as
+      the plain entry left behind by a VRF binding (string key)"""
+    ip_entries = []
+    other_entries = []
+    for intf_key in db.get_table('PORTCHANNEL_INTERFACE'):
+        if ((type(intf_key) is str and intf_key == portchannel_name) or
+            (type(intf_key) is tuple and intf_key[0] == portchannel_name)):
+            if (type(intf_key) is tuple and len(intf_key) == 2 and
+                    '/' in intf_key[1]):
+                ip_entries.append(intf_key)
+            else:
+                other_entries.append(intf_key)
+    return ip_entries, other_entries
+
 def is_port_member_of_this_portchannel(db, port_name, portchannel_name):
     """Check if a port is member of given portchannel
     """
@@ -3342,11 +3362,9 @@ def add_portchannel(ctx, portchannel_name, min_links, fallback, fast_rate):
         if is_portchannel_present_in_db(db, portchannel_name):
             ctx.fail("{} already exists!".format(portchannel_name)) # TODO: MISSING CONSTRAINT IN YANG MODEL
 
-        intf_table = db.get_table('PORTCHANNEL_INTERFACE')
-        for intf_key in intf_table:
-            if ((type(intf_key) is str and intf_key == portchannel_name) or
-                (type(intf_key) is tuple and intf_key[0] == portchannel_name)):
-                ctx.fail("{} has interface ip configured, remove IP addresses assigned before deleting Portchannel!".format(portchannel_name))
+        intf_ip_entries, intf_other_entries = get_portchannel_interface_entries(db, portchannel_name)
+        if intf_ip_entries or intf_other_entries:
+            ctx.fail("{} has interface ip configured, remove IP addresses assigned before deleting Portchannel!".format(portchannel_name))
 
     try:
         db.set_entry('PORTCHANNEL', portchannel_name, fvs)
@@ -3373,6 +3391,14 @@ def remove_portchannel(ctx, portchannel_name):
         for k,v in db.get_table('VLAN_MEMBER'): # TODO: MISSING CONSTRAINT IN YANG MODEL
             if v == portchannel_name:
                 ctx.fail("{} has vlan {} configured, remove vlan membership to proceed".format(portchannel_name, str(k)))
+
+        # Don't proceed if the port channel has IP address(es) or any other
+        # interface configuration (e.g. a VRF binding) configured
+        ip_entries, other_entries = get_portchannel_interface_entries(db, portchannel_name)
+        if ip_entries:
+            ctx.fail("{} can not be removed, First remove IP addresses assigned to this PortChannel".format(portchannel_name))
+        if other_entries:
+            ctx.fail("Portchannel {} can not be removed. First remove the VRF binding / interface configuration assigned to this PortChannel.".format(portchannel_name))
 
         if len([(k, v) for k, v in db.get_table('PORTCHANNEL_MEMBER') if k == portchannel_name]) != 0: # TODO: MISSING CONSTRAINT IN YANG MODEL
             ctx.fail("Portchannel {} contains members. Remove members before deleting Portchannel!"
